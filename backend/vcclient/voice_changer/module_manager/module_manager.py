@@ -13,8 +13,21 @@ from ..data_types.data_types import ModuleInfo, ModuleStatus
 from ..data_types.module_manager_data_types import ModuleDownloadStatus
 from ..voice_changer_const import ModuleDir
 
+import locale
+
 ModuleDownloadCallback = Callable[[ModuleDownloadStatus], None]
 ModuleDownloadListCallback = Callable[[list[ModuleDownloadStatus]], None]
+
+#Get system country code
+locale.setlocale(locale.LC_ALL, '')
+system_locale=locale.getlocale()[0]
+if system_locale==None:
+    system_locale="en_US"
+system_locale=locale.normalize(system_locale)
+try:
+    system_locale=system_locale.split('.')[0].split('_')[1].upper()
+except:
+    system_locale="US"
 
 __all__ = [
     "ModuleDownloadCallback",
@@ -28,6 +41,29 @@ __all__ = [
     "is_rvc_ready",
     "reload_modules",
 ]
+
+SourceINFO = {
+    "Default": {
+        "Name": "Default:Global-HuggingFace",
+        "url": {
+            "contentvec-f.onnx": "https://huggingface.co/wok000/vcclient_modules/resolve/main/contentvec/contentvec-f.onnx",
+            "rinna_hubert_base-f.onnx": "https://huggingface.co/wok000/vcclient_modules/resolve/main/rinna_hubert/rinna_hubert_base-f.onnx",
+            "rmvpe_20231006.onnx": "https://huggingface.co/wok000/vcclient_modules/resolve/main/rmvpe/rmvpe_20231006.onnx",
+            "fcpe.onnx": "https://huggingface.co/gzivdo/fcpe-onnx/resolve/main/fcpe.onnx",
+        }
+    },
+    "CN": {
+        "Name": "Mirror:China-Modelscope@HelloWorldCoder",
+        "localAsk": "即将使用HelloWorldCoder维护的托管于Modelscope的镜像下载模块,此镜像不承诺其即时性,且不由官方维护,是否使用?(Y/n) ",
+        "url": {
+            "contentvec-f.onnx": "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/contentvec/contentvec-f.onnx?view=false",
+            "rinna_hubert_base-f.onnx": "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/rinna_hubert/rinna_hubert_base-f.onnx?view=false",
+            "rmvpe_20231006.onnx": "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/rmvpe/rmvpe_20231006.onnx?view=false",
+            "fcpe.onnx": "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/fcpe/fcpe.onnx?view=false",
+        }
+    }
+}
+UseSource="Default"
 
 REGISTERED_MODULES: list[ModuleInfo] = [
     ModuleInfo(
@@ -172,6 +208,7 @@ def _download(target_module: ModuleInfo, callback: ModuleDownloadCallback) -> No
 def download_module(id: str, callback: ModuleDownloadCallback) -> None:
     logger.info("Downloading module: %s", id)
     target_module = _get_target_module(id)
+    target_module.url=SourceINFO[UseSource]["url"][id]
 
     for exist_thread_id, exist_thread in list(_download_threads.items()):
         if exist_thread is None or exist_thread.is_alive():
@@ -198,6 +235,17 @@ def download_rvc_modules(callback: ModuleDownloadListCallback) -> None:
     status_dict = {x.info.id: ModuleDownloadStatus(id=x.info.id, status="processing", progress=0) for x in rvc_modules}
     lock = Lock()
 
+    if rvc_modules:
+        if system_locale in SourceINFO:
+            print(SourceINFO[system_locale]["localAsk"],flush=True)
+            input("After checking you country, we think you might have a better download experience using the source "+SourceINFO[system_locale]["Name"]+".\nPlease note that this source is  NOT officially maintained. Use it?(Y/n) ")
+            if input().strip().lower()=="n":
+                print("Using default source: "+SourceINFO["Default"]["Name"],flush=True)
+            else:
+                global UseSource
+                UseSource=system_locale
+                print("Using source: %s", UseSource,flush=True)
+            
     def download_callback(status: ModuleDownloadStatus) -> None:
         with lock:
             status_dict[status.id] = status
