@@ -13,7 +13,7 @@ import requests
 from vcclient.logger import logger
 
 from ...exception import ERROR_CODE_MODULE_NOT_FOUND, VCClientError
-from ..data_types.data_types import ModuleInfo, ModuleStatus, DownloadSource
+from ..data_types.data_types import DownloadSource, ModuleInfo, ModuleStatus
 from ..data_types.module_manager_data_types import ModuleDownloadStatus
 from ..voice_changer_const import ModuleDir, system_locale
 
