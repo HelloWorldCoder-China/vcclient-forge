@@ -18,6 +18,7 @@ import { ApiError } from './api-error';
 import { importModel, type ModelUploadOptions } from './model-upload';
 import type { ModelCatalogState } from './catalog.svelte';
 import type {
+  BoostIndexDisabledReason,
   ConfigurationEdits,
   ConfigurationSnapshot,
   ModelEdits,
@@ -84,6 +85,7 @@ function buildSessionPayload(
   const inputMode = overrides.inputMode ?? base.inputMode;
   const computeDeviceId = overrides.gpuDevice ?? base.gpuDevice;
   const extraSeconds = overrides.extraSeconds ?? base.extraSeconds;
+  const boostMode = overrides.boostMode ?? modelSettings.boostMode ?? false;
   const inputGain = overrides.inputGain ?? base.inputGain;
   const outputGain = overrides.outputGain ?? base.outputGain;
   const highPassEnabled = overrides.highPassEnabled ?? base.highPassEnabled;
@@ -136,6 +138,7 @@ function buildSessionPayload(
     chunk_sec: chunkSec,
     pitch_estimator: estimator,
     extra_frame_sec: extraSeconds,
+    boost_mode: boostMode,
     compute_device_id: computeDeviceId,
     input_mode: inputMode,
     audio_input_device_index: overrides.inputDevice ?? base.inputDevice ?? -1,
@@ -219,6 +222,27 @@ export class NativeSession {
     return this.sessionState?.status === 'starting';
   }
 
+  get boostIndexDisabledReason(): BoostIndexDisabledReason | null {
+    if (this.sessionState?.status !== 'running') return null;
+    return this.sessionState.boostIndexDisabledReason ?? null;
+  }
+
+  get indexRatioLockedInBoost(): boolean {
+    if (this.modelSettings?.boostMode !== true) return false;
+    if (this.active !== true && !this.starting) return false;
+    return this.starting || (this.sessionState?.lockedFields.includes('index_ratio') ?? false);
+  }
+
+  get boostModeRequiresFcpe(): boolean {
+    const modelSettings = this.modelSettings;
+    return (
+      this.catalog.isMacBackend
+      && this.currentModel?.status === 'ready'
+      && modelSettings?.supportsPitch === true
+      && modelSettings.pitchEstimator !== 'fcpe'
+    );
+  }
+
   get settings(): ConfigurationSnapshot | null {
     const persisted = this.catalog.settings;
     if (!persisted) return null;
@@ -226,11 +250,12 @@ export class NativeSession {
     const base: ConfigurationSnapshot = sessionSnap
       ? { ...persisted, ...sessionSnap, defaultChunkSeconds: persisted.defaultChunkSeconds }
       : { ...persisted, passThrough: false, recording: false };
-    return {
+    const merged: ConfigurationSnapshot = {
       ...base,
       ...(this.active !== true ? this.stagedConfiguration : {}),
       ...this.draft,
     };
+    return merged;
   }
 
   get currentModelId() {
@@ -257,14 +282,20 @@ export class NativeSession {
           ...(snap.pitchEstimator === 'rmvpe' || snap.pitchEstimator === 'fcpe'
             ? { pitchEstimator: snap.pitchEstimator } : {}),
           ...(snap.chunkSeconds !== null ? { chunkSeconds: snap.chunkSeconds } : {}),
+          ...(snap.boostMode !== undefined ? { boostMode: snap.boostMode } : {}),
         }
       : {};
-    return {
+    const merged = {
       ...model.settings,
       ...liveOverrides,
       ...(this.active !== true ? this.stagedModels[model.id] : undefined),
       ...(this.modelDraft?.id === model.id ? this.modelDraft.edits : {}),
     };
+    const requiresFcpe = this.catalog.isMacBackend
+      && model.status === 'ready'
+      && merged.supportsPitch === true
+      && merged.pitchEstimator !== 'fcpe';
+    return requiresFcpe && !snap ? { ...merged, boostMode: false } : merged;
   }
 
   get dirty() { return Object.keys(this.draft).length > 0 || this.modelDraft !== null; }
@@ -670,10 +701,11 @@ export class NativeSession {
     if (key === 'pitch' && (!settings.supportsPitch || !Number.isInteger(nextValue) || nextValue < -24 || nextValue > 24)) return;
     if (key === 'formantShift') {
       if (!settings.supportsPitch || nextValue < -3 || nextValue > 3) return;
+      if (settings.boostMode === true && (this.active !== false || this.starting)) return;
       const rounded = Math.round(nextValue * 10) / 10;
       nextValue = Object.is(rounded, -0) ? 0 : rounded;
     }
-    if (key === 'indexRatio' && (!settings.hasIndex || nextValue < 0 || nextValue > 1)) return;
+    if (key === 'indexRatio' && (!settings.hasIndex || this.indexRatioLockedInBoost || nextValue < 0 || nextValue > 1)) return;
     if (settings[key] === nextValue) return;
     this.modelDraft = { id: model.id, edits: { ...this.modelDraft?.edits, [key]: nextValue } };
     this.saved = false;
@@ -684,7 +716,12 @@ export class NativeSession {
     const model = this.currentModel;
     if (!this.canConfigure || !this.settings?.inputMode || model?.status !== 'ready'
       || !model.settings?.supportsPitch || !this.modelSettings?.pitchEstimator || this.modelSettings.pitchEstimator === value) return;
-    this.stageModel(model.id, { pitchEstimator: value });
+    this.stageModel(
+      model.id,
+      this.catalog.isMacBackend && value !== 'fcpe'
+        ? { pitchEstimator: value, boostMode: false }
+        : { pitchEstimator: value },
+    );
   }
 
   selectModel(id: string) {
@@ -841,6 +878,19 @@ export class NativeSession {
     if (!this.canConfigure || !this.settings?.inputMode || this.settings.extraSeconds == null
       || !Number.isFinite(value) || value < 0.01 || value > 2 || value === this.settings.extraSeconds) return;
     this.edit({ extraSeconds: value }, true);
+  }
+
+  setBoostMode(enabled: boolean) {
+    const model = this.currentModel;
+    if (
+      this.boostModeRequiresFcpe
+      || !this.canConfigure
+      || !this.settings?.inputMode
+      || model?.status !== 'ready'
+      || !this.modelSettings
+      || this.modelSettings.boostMode === enabled
+    ) return;
+    this.stageModel(model.id, { boostMode: enabled });
   }
 
   setChunkSeconds(value: number) {
@@ -1061,10 +1111,16 @@ export class NativeSession {
     while (!this.disposed) {
       const current = this.sessionState;
       if (current && current.status !== 'starting') return current;
-      if (Date.now() >= deadline) throw new ApiError('timeout');
-      await new Promise(resolve => setTimeout(resolve, startupPollIntervalMs));
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw new ApiError('timeout');
+      await new Promise(resolve => setTimeout(resolve, Math.min(startupPollIntervalMs, remainingMs)));
       if (this.disposed) throw new DOMException('Disposed', 'AbortError');
-      const confirmed = await this.request(readSessionState, 8_000);
+      const pollTimeoutMs = deadline - Date.now();
+      if (pollTimeoutMs <= 0) throw new ApiError('timeout');
+      // ONNX Runtime holds the Python GIL while compiling fused Boost Mode sessions,
+      // which can block GET /api/session past 8s. Bound each poll by the remaining
+      // startupTimeoutMs budget rather than a short fixed timeout.
+      const confirmed = await this.request(readSessionState, pollTimeoutMs);
       if (this.disposed) throw new DOMException('Disposed', 'AbortError');
       this.applySessionConfirmed(confirmed);
       if (confirmed.session.status !== 'starting') return confirmed.session;
@@ -1161,6 +1217,10 @@ export class NativeSession {
         }
 
         this.warmingUp = true;
+        const forceDisableBoost = this.boostModeRequiresFcpe;
+        if (forceDisableBoost && this.currentModelId) {
+          this.stageModel(this.currentModelId, { boostMode: false });
+        }
         await this.applyStagedSettings();
         if (this.disposed) return;
 
@@ -1171,7 +1231,7 @@ export class NativeSession {
           base,
           this.currentModelId,
           model.settings,
-          {},
+          forceDisableBoost ? { boostMode: false } : {},
           this.recordingArmed,
         );
 

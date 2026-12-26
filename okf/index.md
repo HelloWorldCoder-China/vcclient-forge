@@ -29,6 +29,10 @@ entries:
   - per-device-onnx-optimization-and-cache-architecture.md
   - rvc-embedder-compatibility-and-selection.md
   - optional-sample-model-import.md
+  - cpu-session-options-and-threading-rationale.md
+  - rmvpe-input-length-and-extra-frame-rationale.md
+  - boost-mode-architecture-and-ep-dispatch-rationale.md
+  - openvino-cpu-graph-experiments.md
 ---
 
 # VCClient Forge Knowledge Base
@@ -85,13 +89,13 @@ For recommended implementation order, dependencies, and conditional experiments,
     How Forge replaces upstream's self-signed HTTPS certificate generation and browser certificate warnings. By embedding a Layer-4 TCP proxy (`--remote`) in the desktop host, the browser connects to `127.0.0.1`, satisfying WebAudio's Secure Context requirement without self-signed certificates.
 
 15. **[Modern Client Hardware Acceleration: AVX-512, NPUs, Execution Providers, and Universal Distribution](./npu-cpu-hardware-acceleration-and-universal-distribution.md)**
-    Re-evaluates the assumption that real-time voice conversion strictly requires discrete GPUs. Features empirical telemetry from Zen 4 (RMVPE 7.35 ms), Intel Lunar Lake (RMVPE 5.09 ms on NPU, FCPE 1.19 ms on Arc GPU), and Apple Silicon M2 (CoreML on ANE/Metal GPU). Details NPU static shape resolution (`reshape_input`), in-memory 4D graph surgery enabling OpenVINO GPU RVC synthesis, the CoreML 16,384-sample convolution memory barrier and Two-Tier Static Shape architecture, and the edition matrix, including experimental Linux WebGPU.
+    Re-evaluates the assumption that real-time voice conversion strictly requires discrete GPUs. Features empirical telemetry from Zen 4 (RMVPE 7.35 ms), Intel Lunar Lake (RMVPE 5.09 ms on NPU, FCPE 1.19 ms on Arc GPU), and Apple Silicon M2 (`MLXExecutionProvider` over Metal vs. historical CoreML). Details NPU static shape resolution (`reshape_input`), in-memory 4D graph surgery enabling OpenVINO GPU RVC synthesis, the migration from CoreML to MLX on macOS 14+ ARM64, and the edition matrix, including experimental Linux WebGPU.
 
 16. **[DeviceConfig & Catalog Index Architecture](./device-config-and-unified-hardware-descriptor.md)**
-    Describes catalog indices, per-provider adapter selection (including TensorRT-RTX, CUDA, CoreML, OpenVINO, DirectML, and Linux WebGPU), and automatic compute-device recommendation. Covers compatibility with the legacy settings field and the current `/api/devices/compute*` API.
+    Describes catalog indices, per-provider adapter selection (including TensorRT-RTX, CUDA, MLX, OpenVINO, DirectML, and Linux WebGPU), and automatic compute-device recommendation. Covers compatibility with the legacy settings field and the current `/api/devices/compute*` API.
 
 17. **[Automatic Crossfade & Buffer-Boundary Stitching](./automatic-crossfade-and-boundary-stitching.md)**
-    Analyzes why manual crossfade duration configuration (`crossfade_sec`) is eliminated in favor of a fixed pipeline target (`CROSSFADE_SEC = 0.03`). Discusses unwindowed SOLA phase alignment, the latency-quality tradeoff behind 30 ms, and how adaptive clamping prevents array broadcast exceptions on short output chunks.
+    Analyzes why manual crossfade duration configuration (`crossfade_sec`) is eliminated in favor of a fixed pipeline target (`CROSSFADE_SEC = 0.03`) and why `SOLA_SEARCH_FRAME_SEC = 0.012` (12 ms) is retained over 10 ms under decoder left-boundary slicing, including continuous-margin frame rounding for implemented progressive decoder trimming. Discusses unwindowed SOLA phase alignment, the latency-quality tradeoff behind 30 ms, and how adaptive clamping prevents array broadcast exceptions on short output chunks.
 
 18. **[Snapshot-Driven Conversion Engine & Decoupled Storage/Device APIs](./snapshot-driven-pipeline-and-stateless-control-api.md)**
     Documents the historical pre-refactor control coupling and the implemented architecture: a RESTful snapshot-driven session resource (`GET` / `PUT` / `DELETE /api/session`, engine execution driven by immutable active snapshots with server-enforced `409 Conflict` policies), pure persistence APIs (`/api/settings`, `/api/models*` with NanoID folders and `catalog.json`), and explicit device discovery/auto-selection (`/api/devices/*`).
@@ -100,7 +104,7 @@ For recommended implementation order, dependencies, and conditional experiments,
     Complete specification of the implemented Domain HTTP REST, multipart model/icon, native WebSocket (`/api/ws/status`, `/api/ws/audio`), and SPA/docs endpoints, including unified JSON error envelopes (`ApiErrorResponse`), `ETag`/`If-Match` concurrency, and removed legacy routes.
 
 20. **[Evaluation & Implementation Notes: TensorRT-RTX EP, CUDA Graph, and Windows EP Alternatives](./tensorrt-rtx-and-cuda-graph-evaluation.md)**
-    Benchmark, packaging evaluation, and implemented integration notes for `onnxruntime-ep-nv-tensorrt-rtx-cu13` (`>=0.5.0`) alongside `onnxruntime-gpu`, explaining why Forge keeps `CUDAExecutionProvider` without CUDA Graph while enabling CUDA Graph via `NvTensorRTRTXExecutionProvider`, plus constraints observed for Windows WebGPU EP and Windows ML.
+    Benchmark, packaging evaluation, and implemented integration notes for `onnxruntime-ep-nv-tensorrt-rtx-cu13` (`>=0.5.0`) alongside `onnxruntime-gpu`, explaining why Standard Mode keeps `CUDAExecutionProvider` without CUDA Graph (while Boost Mode enables whole-pipeline CUDA Graph replay) while enabling CUDA Graph via `NvTensorRTRTXExecutionProvider`, plus constraints observed for Windows WebGPU EP and Windows ML.
 
 21. **[Per-Device ONNX Optimization & Cache Architecture](./per-device-onnx-optimization-and-cache-architecture.md)**
     Design rationale for keeping canonical FP32 ONNX models device-agnostic (including export-time `onnxscript.optimizer` graph simplification), avoiding cross-EP regressions from precision/op-fusion tools, and a proposed content-addressed per-EP / per-device derived ONNX cache keyed on model hash and physical device identity.
@@ -110,3 +114,15 @@ For recommended implementation order, dependencies, and conditional experiments,
 
 23. **[Optional Sample Model Import](./optional-sample-model-import.md)**
     Explains why sample downloads are optional, how users add samples from the UI, and which download restrictions apply.
+
+24. **[CPU Execution Provider SessionOptions & Threading Rationale](./cpu-session-options-and-threading-rationale.md)**
+    Documents the empirical five-architecture rationale for moving CPU threading out of ignored `provider_options` into `SessionOptions` (`ORT_SEQUENTIAL` and `max(1, min(8, (os.cpu_count() or 2) // 2))` intra-op threads), the current spinning policy, cached per-channel `QUInt8` embedder `MatMul` dynamic quantization, and why `spin_duration_us`, `ORT_PARALLEL`, and OS-specific core probing were rejected.
+
+25. **[RMVPE Input-Length Alignment, Causal Accuracy, and the 2-Second Extra-Frame Cap](./rmvpe-input-length-and-extra-frame-rationale.md)**
+    Documents the causal JVS pitch-error and latency measurements behind aligning RMVPE inputs to 32-mel-frame boundaries (`160 * (32 * n - 1)` samples), tracking `extra_frame_sec` with rolling raw-Hz F0 history for trimmed remainder frames, and capping `extra_frame_sec` at `2.0 s`. Covers the distinction between causal same-right-edge and offline future-seeing references, plus the `ContentVec` comparison beyond `2.0 s`.
+
+26. **[Boost Mode Architecture & Per-EP Dispatch Rationale](./boost-mode-architecture-and-ep-dispatch-rationale.md)**
+    Documents the implemented per-model Boost Mode toggle (`boost_mode: bool = False`), the measured comparison across `DirectML`, `CPU`, `TensorRT-RTX`, `CUDA`, `OpenVINO` GPU, and `MLX` execution, why Forge unifies all supported EPs (`tensorrt_rtx`, `cuda`, `directml`, `cpu`, `openvino` GPU, `mlx`, and `webgpu`) onto monolithic static-shape graph fusion (`BoostFusedRunner`), in-graph `INT8` (SQ8) index retrieval and memory budgeting (`boost_index.py`), `TensorRT-RTX` vs `CUDA` role positioning, Tier-2 LRU caching, and the UI/API lifecycle for `index_ratio` and `formant_shift`.
+
+27. **[OpenVINO CPU Graph Experiments](./openvino-cpu-graph-experiments.md)**
+    Covers the optional OpenVINO CPU QDQ device, offline calibration, Standard and Boost timings, and listening comparisons.

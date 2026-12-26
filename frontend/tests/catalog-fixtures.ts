@@ -20,6 +20,7 @@ export const slots = [
     index_ratio: 0.25,
     chunk_sec: 0.5,
     pitch_estimator: 'fcpe',
+    boost_mode: false,
   },
   {
     id: 'model_b',
@@ -39,6 +40,7 @@ export const slots = [
     index_ratio: 0.63,
     chunk_sec: 0.3,
     pitch_estimator: 'rmvpe',
+    boost_mode: false,
   },
 ];
 
@@ -47,6 +49,7 @@ export const LOCKED_SESSION_FIELDS = [
   'chunk_sec',
   'pitch_estimator',
   'extra_frame_sec',
+  'boost_mode',
   'compute_device_id',
   'input_mode',
   'audio_input_device_index',

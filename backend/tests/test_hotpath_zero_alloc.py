@@ -18,7 +18,7 @@ from vcclient.voice_changer.voice_change_manager.local_voice_changer_interface i
 from vcclient.voice_changer.voice_change_manager.pitch_estimator.pitch_estimator import quantize_f0_mel_inplace
 from vcclient.voice_changer.voice_change_manager.rnnoise_processor import RnnoiseProcessor
 from vcclient.voice_changer.voice_change_manager.vc_pipelines.rvc_pipeline import RVCPipeline
-from vcclient.voice_changer.voice_change_manager.voice_changer import VoiceChanger
+from vcclient.voice_changer.voice_change_manager.voice_changer import IO_RESAMPLER_CONVERTER, VoiceChanger
 
 
 def _measure_peak_alloc_bytes(fn) -> int:
@@ -321,6 +321,31 @@ def test_unity_ratio_resamplers_bypass_libsamplerate() -> None:
         vc.rnnoise_processor.close()
 
 
+def test_io_resamplers_use_sinc_medium_on_init_and_rate_update() -> None:
+    assert IO_RESAMPLER_CONVERTER == "sinc_medium"
+    in_chunk = np.zeros(3840, dtype=np.float32)  # 80 ms @ 48 kHz
+    out_chunk = np.zeros(3200, dtype=np.float32)  # 80 ms @ 40 kHz
+    vc = VoiceChanger()
+    try:
+        assert vc.resampler_in.process(in_chunk, 16000 / 48000, end_of_input=False).shape[0] == 1234
+        assert vc.resampler_out.process(out_chunk, 48000 / 40000, end_of_input=False).shape[0] == 3784
+        assert vc.resampler_monitor.process(out_chunk, 48000 / 40000, end_of_input=False).shape[0] == 3784
+
+        vc.vc_info.slot_index = 0
+        vc.vc_info.input_sample_rate = 48000
+        vc.vc_info.output_sample_rate = 48000
+        vc.vc_info.monitor_sample_rate = 48000
+        vc.vc_info.vc_input_sample_rate = 16000
+        vc.vc_info.vc_output_sample_rate = 40000
+        vc._set_io_sample_rate()
+
+        assert vc.resampler_in.process(in_chunk, 16000 / 48000, end_of_input=False).shape[0] == 1234
+        assert vc.resampler_out.process(out_chunk, 48000 / 40000, end_of_input=False).shape[0] == 3784
+        assert vc.resampler_monitor.process(out_chunk, 48000 / 40000, end_of_input=False).shape[0] == 3784
+    finally:
+        vc.rnnoise_processor.close()
+
+
 def test_quantize_f0_mel_inplace_matches_reference_across_full_range() -> None:
     f0 = np.array(
         [[-25.0, 0.0, 12.5, 49.999, 50.0, 50.001, 110.0, 220.0, 440.0, 880.0, 1100.0, 2500.0]], dtype=np.float32
@@ -422,36 +447,123 @@ def test_rvc_pipeline_sliding_buffer_and_faiss_blending_match_reference(
     pipeline.run(chunks[1], real_crossfade_sec=0.03)
     assert pipeline.audio_buffer.ctypes.data == ptr_after_first
 
-    prev_feat_ref = pipeline.feature_buffer.copy()
+    assert pipeline._faiss_history_buf is not None
+    prev_hist_ref = pipeline._faiss_history_buf.copy()
+    prev_valid_bits = pipeline._faiss_valid_bits
+    prev_valid_ref = np.array(
+        [bool((prev_valid_bits >> i) & 1) for i in range(prev_hist_ref.shape[0])],
+        dtype=np.bool_,
+    )
     pipeline.run(chunks[2], real_crossfade_sec=0.03)
     assert pipeline.audio_buffer.ctypes.data == ptr_after_first
 
     raw_f = captured_raw_feats[2]
     latest_len = round(3200 / 320)
+    rem = raw_f.shape[1] - latest_len
     _, ix_ref = pipeline.index_data.search(raw_f[0, -latest_len:, :], 1)
-    retrieved_ref = np.concatenate(
-        [
-            np.zeros((raw_f.shape[1], 256), dtype=np.float32),
-            prev_feat_ref.squeeze(axis=0)[::2].astype(np.float32),
-            vectors[ix_ref.squeeze()],
-        ]
-    )[-raw_f.shape[1] :]
+    retrieved_prefix = np.where(
+        prev_valid_ref[latest_len:, np.newaxis],
+        prev_hist_ref[latest_len:],
+        raw_f[0, :rem],
+    )
+    retrieved_ref = np.concatenate([retrieved_prefix, vectors[ix_ref.squeeze()]], axis=0)
     blended_ref = retrieved_ref[np.newaxis, :] * 0.6 + 0.4 * raw_f
     upsampled_ref = np.repeat(blended_ref, 2, axis=1)
-    npy_offset = math.floor(0.2 * 16000) // 360
-    expected_feats_in = upsampled_ref[:, npy_offset * 2 :, :][:, -pipeline.target_frames :, :]
+    expected_feats_in = upsampled_ref[:, -pipeline.target_frames :, :]
 
     np.testing.assert_allclose(captured_feats_in[2], expected_feats_in, atol=1e-6)
 
-    # Steady-state real ORT + FAISS direct-map reconstruct_batch must not allocate a per-chunk feature matrix
+    # Steady-state real ORT + FAISS direct-map reconstruct_batch must not allocate a per-chunk feature matrix.
+    # Pin OpenMP threads to 1 so concurrent FAISS worker threads do not add nondeterministic 928 B transient peaks.
     capture_enabled = False
+    orig_omp_threads = faiss.omp_get_max_threads()
     was_gc_enabled = gc.isenabled()
     if was_gc_enabled:
         gc.disable()
+    faiss.omp_set_num_threads(1)
     try:
         pipeline.run(chunks[3], real_crossfade_sec=0.03)
         peak = _measure_peak_alloc_bytes(lambda: pipeline.run(chunks[4], real_crossfade_sec=0.03))
     finally:
+        faiss.omp_set_num_threads(orig_omp_threads)
         if was_gc_enabled:
             gc.enable()
+    assert peak < 6144
+
+
+def test_rvc_pipeline_f0_rolling_history_steady_state_zero_alloc(synthetic_rvc_modules) -> None:
+    from vcclient.voice_changer.session_manager.data_types import SessionSnapshot
+
+    rng = np.random.default_rng(7)
+    slot_info = RVCSlotInfo(
+        slot_index=0,
+        model_id="test_f0_alloc",
+        voice_changer_type="RVC",
+        inferencer_type="onnxRVC",
+        model_file=synthetic_rvc_modules.rvc_f0_768,
+        is_f0=True,
+        sample_rate=40000,
+        emb_channels=768,
+        chunk_sec=0.08,
+    )
+    snapshot = SessionSnapshot(
+        model_id="test_f0_alloc",
+        extra_frame_sec=0.4,
+        noise_gate=-100.0,
+        pitch_shift=3,
+        index_ratio=0.0,
+        formant_shift=0.0,
+        chunk_sec=0.08,
+        pitch_estimator="rmvpe",
+    )
+    pipeline = RVCPipeline(slot_info, device=0, extra_frame_sec=0.4, snapshot_getter=lambda: snapshot)
+    chunks = [rng.uniform(0.05, 0.35, 1280).astype(np.float32) for _ in range(4)]
+
+    for ch in chunks[:3]:
+        pipeline.run(ch, real_crossfade_sec=0.03)
+    peak = _measure_peak_alloc_bytes(lambda: pipeline.run(chunks[3], real_crossfade_sec=0.03))
+    assert peak < 6144
+
+
+def test_rvc_pipeline_boost_fused_steady_state_zero_alloc(
+    synthetic_rvc_modules,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_rvc_progressive_trim import _build_structured_rvc_onnx
+    from vcclient.device import rvc_boost
+    from vcclient.voice_changer.session_manager.data_types import SessionSnapshot
+
+    monkeypatch.setattr(rvc_boost, "BoostOnnxCacheDir", tmp_path / "boost_cache")
+    model_path = _build_structured_rvc_onnx(tmp_path / "boost_alloc.onnx", is_f0=True, channels=768, upsample_rate=400)
+    rng = np.random.default_rng(11)
+    slot_info = RVCSlotInfo(
+        slot_index=0,
+        model_id="test_boost_alloc",
+        voice_changer_type="RVC",
+        inferencer_type="onnxRVC",
+        model_file=model_path,
+        is_f0=True,
+        sample_rate=40000,
+        emb_channels=768,
+        chunk_sec=0.08,
+    )
+    snapshot = SessionSnapshot(
+        model_id="test_boost_alloc",
+        extra_frame_sec=0.4,
+        boost_mode=True,
+        noise_gate=-100.0,
+        pitch_shift=3,
+        index_ratio=0.0,
+        formant_shift=0.0,
+        chunk_sec=0.08,
+        pitch_estimator="rmvpe",
+    )
+    pipeline = RVCPipeline(slot_info, device=0, extra_frame_sec=0.4, snapshot_getter=lambda: snapshot)
+    assert pipeline._boost_fused_runner is not None
+    chunks = [rng.uniform(0.05, 0.35, 1280).astype(np.float32) for _ in range(4)]
+
+    for ch in chunks[:3]:
+        pipeline.run(ch, real_crossfade_sec=0.03)
+    peak = _measure_peak_alloc_bytes(lambda: pipeline.run(chunks[3], real_crossfade_sec=0.03))
     assert peak < 6144

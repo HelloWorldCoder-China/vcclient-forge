@@ -31,7 +31,13 @@ from ..voice_change_manager.vc_pipelines.pipeline_manager import PipelineManager
 from ..voice_change_manager.vc_pipelines.vc_pipeline import VCPipeline
 from ..voice_change_manager.voice_changer import VoiceChanger
 from ..voice_changer_const import CLIENT_AUDIO_SAMPLE_RATE
-from .data_types import LOCKED_SESSION_FIELDS, SessionSnapshot, SessionState, SessionStatus
+from .data_types import (
+    LOCKED_SESSION_FIELDS,
+    BoostIndexDisabledReason,
+    SessionSnapshot,
+    SessionState,
+    SessionStatus,
+)
 
 _lock = threading.RLock()
 
@@ -101,14 +107,41 @@ def is_session_recording_active() -> bool:
     return vc is not None and vc.vc_info.recording_start_flag
 
 
+def _get_boost_index_runtime_state_locked() -> tuple[bool, BoostIndexDisabledReason | None]:
+    """Return `(lock_index_ratio, boost_index_disabled_reason)` for the active Boost session."""
+    if _status not in ("starting", "running") or _active_snapshot is None or not _active_snapshot.boost_mode:
+        return (False, None)
+    if _status == "starting":
+        return (True, None)
+    vc = VoiceChanger.peek_instance()
+    pipeline = vc.vc_pipeline if vc is not None else None
+    if pipeline is not None and hasattr(pipeline, "boost_index_skip_reason"):
+        index_active = bool(getattr(pipeline, "boost_index_active", False))
+        skip_reason: BoostIndexDisabledReason | None = getattr(pipeline, "boost_index_skip_reason", None)
+        if not index_active and skip_reason is not None:
+            return (True, skip_reason)
+        return (False, None)
+    if _active_snapshot.index_ratio <= 0.0:
+        return (True, "zero_ratio")
+    return (False, None)
+
+
 def _build_state_locked() -> SessionState:
+    locked_fields = list(LOCKED_SESSION_FIELDS)
+    boost_index_disabled_reason: BoostIndexDisabledReason | None = None
+    if _status in ("starting", "running") and _active_snapshot is not None and _active_snapshot.boost_mode:
+        locked_fields.append("formant_shift")
+        lock_index, boost_index_disabled_reason = _get_boost_index_runtime_state_locked()
+        if lock_index:
+            locked_fields.append("index_ratio")
     return SessionState(
         status=_status,
         snapshot=_active_snapshot,
-        locked_fields=list(LOCKED_SESSION_FIELDS),
+        locked_fields=locked_fields,
         input_sample_rate=_input_sample_rate,
         output_sample_rate=_output_sample_rate,
         monitor_sample_rate=_monitor_sample_rate,
+        boost_index_disabled_reason=boost_index_disabled_reason,
         last_error=_last_error,
     )
 
@@ -374,6 +407,9 @@ def _build_pipeline_cache_key(
         slot_info.is_f0,
         float(snapshot.chunk_sec),
         float(snapshot.extra_frame_sec),
+        bool(snapshot.boost_mode),
+        bool(snapshot.boost_mode and slot_info.index_file is not None and snapshot.index_ratio > 0.0),
+        round(float(snapshot.formant_shift), 4) if (snapshot.boost_mode and slot_info.is_f0) else None,
         snapshot.pitch_estimator,
         device.id,
         device.canonical_id,
@@ -409,6 +445,7 @@ def _run_startup(
             "pitch_shift": snapshot.pitch_shift,
             "index_ratio": snapshot.index_ratio,
             "formant_shift": snapshot.formant_shift,
+            "boost_mode": snapshot.boost_mode,
         }
     )
 
@@ -482,7 +519,7 @@ def _run_startup(
         if _generation != gen or _status != "starting":
             return
 
-        vc = VoiceChanger.get_or_create_raw()
+        vc = VoiceChanger.get_instance()
         native_started = False
         bulk_started = False
         try:
@@ -647,6 +684,21 @@ def put_session(
         conflicting = [
             field for field in LOCKED_SESSION_FIELDS if getattr(snapshot, field) != getattr(_active_snapshot, field)
         ]
+        if _active_snapshot.boost_mode and not math.isclose(
+            snapshot.formant_shift,
+            _active_snapshot.formant_shift,
+            rel_tol=0.0,
+            abs_tol=1e-6,
+        ):
+            conflicting.append("formant_shift")
+        lock_index, _ = _get_boost_index_runtime_state_locked()
+        if lock_index and not math.isclose(
+            snapshot.index_ratio,
+            _active_snapshot.index_ratio,
+            rel_tol=0.0,
+            abs_tol=1e-6,
+        ):
+            conflicting.append("index_ratio")
         if conflicting:
             raise DomainApiError(
                 409,
@@ -656,7 +708,7 @@ def put_session(
             )
 
         _validate_live_scalars(snapshot, _input_sample_rate)
-        vc = VoiceChanger.get_or_create_raw()
+        vc = VoiceChanger.get_instance()
         _active_snapshot = snapshot
         vc.apply_live_snapshot(snapshot)
         state = _build_state_locked()

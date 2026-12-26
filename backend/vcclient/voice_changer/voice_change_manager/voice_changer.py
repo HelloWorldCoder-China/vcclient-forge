@@ -40,6 +40,7 @@ from .vc_pipelines.rvc_pipeline import RVCPipeline
 from .vc_pipelines.vc_pipeline import VCPipeline
 
 SILENCE_SKIP_DELAY_SEC = 0.2
+IO_RESAMPLER_CONVERTER = "sinc_medium"
 
 
 class VoiceChanger(EventEmitter):
@@ -74,16 +75,9 @@ class VoiceChanger(EventEmitter):
         return cls._instance
 
     @classmethod
-    def get_or_create_raw(cls) -> VoiceChanger:
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
-
-    @classmethod
     def get_instance(cls) -> VoiceChanger:
         if cls._instance is None:
             cls._instance = cls()
-        cls._instance.check_and_update_pipeline()
         return cls._instance
 
     def check_and_update_pipeline(self) -> None:
@@ -112,9 +106,9 @@ class VoiceChanger(EventEmitter):
         self.vc_pipeline = None
         self._active_snapshot = None
         self.output_record = []
-        self.resampler_in = sr.Resampler("sinc_best", channels=1)
-        self.resampler_out = sr.Resampler("sinc_best", channels=1)
-        self.resampler_monitor = sr.Resampler("sinc_best", channels=1)
+        self.resampler_in = sr.Resampler(IO_RESAMPLER_CONVERTER, channels=1)
+        self.resampler_out = sr.Resampler(IO_RESAMPLER_CONVERTER, channels=1)
+        self.resampler_monitor = sr.Resampler(IO_RESAMPLER_CONVERTER, channels=1)
         self._passthrough_gate_active = False
         self._passthrough_gate_open = True
         self._passthrough_gate_below_samples = 0
@@ -166,7 +160,7 @@ class VoiceChanger(EventEmitter):
         conf = ConfigurationManager.get_instance().get_voice_changer_configuration()
         shape_changed = (
             isinstance(self.vc_pipeline, RVCPipeline)
-            and self.vc_pipeline.target_frames != self.vc_pipeline._calculate_target_feats_length()
+            and self.vc_pipeline.trim_plan != self.vc_pipeline._calculate_trim_plan()
         )
         gpu_changed = (
             self.vc_info.gpu_device_index != conf.gpu_device_id_int
@@ -278,11 +272,11 @@ class VoiceChanger(EventEmitter):
             self.monitor_sample_rate,
         )
 
-        self.resampler_in = sr.Resampler("sinc_best", channels=1)
+        self.resampler_in = sr.Resampler(IO_RESAMPLER_CONVERTER, channels=1)
 
-        self.resampler_out = sr.Resampler("sinc_best", channels=1)
+        self.resampler_out = sr.Resampler(IO_RESAMPLER_CONVERTER, channels=1)
 
-        self.resampler_monitor = sr.Resampler("sinc_best", channels=1)
+        self.resampler_monitor = sr.Resampler(IO_RESAMPLER_CONVERTER, channels=1)
 
     def _check_and_update_sample_rate(self) -> None:
         conf = ConfigurationManager.get_instance().get_voice_changer_configuration()
@@ -582,6 +576,8 @@ class VoiceChanger(EventEmitter):
         if self.bulk_process is not None and self.bulk_process.is_alive():
             self.convert_chunk_bulk_queue_in.put_nowait(None)
             self.bulk_process.join()
+        if isinstance(self.vc_pipeline, RVCPipeline):
+            self.vc_pipeline.stop_pitch_worker()
         self.convert_chunk_bulk_queue_in = Queue()
         self.convert_chunk_bulk_queue_out = Queue()
         self.convert_chunk_bulk_queue_monitor = Queue()

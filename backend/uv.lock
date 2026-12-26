@@ -2,14 +2,14 @@ version = 1
 revision = 5
 requires-python = "==3.14.*"
 resolution-markers = [
-    "(sys_platform == 'linux' or sys_platform == 'win32') and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
+    "(sys_platform == 'linux' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard') or (sys_platform == 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard')",
     "sys_platform == 'darwin' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
     "sys_platform == 'linux' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform == 'win32' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform == 'darwin' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
-    "(sys_platform == 'linux' or sys_platform == 'win32') and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
+    "(sys_platform == 'linux' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard') or (sys_platform == 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard')",
     "sys_platform == 'darwin' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
 ]
@@ -1166,10 +1166,10 @@ name = "onnxruntime"
 version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "flatbuffers" },
-    { name = "numpy" },
-    { name = "packaging" },
-    { name = "protobuf" },
+    { name = "flatbuffers", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "numpy", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "packaging", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "protobuf", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/d7/2aaaf8e62912c222cbda5779ffacbea026e4953682680ca3eddd41075774/onnxruntime-1.32.0-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:ab327b736552324af8d2a38bef5a65ed773f67184a36ff642beec7f5b4e9b03f", size = 22520362, upload-time = "2026-11-13T11:06:52.067Z" },
@@ -1197,6 +1197,18 @@ wheels = [
 ]
 
 [[package]]
+name = "onnxruntime-ep-mlx"
+version = "0.31.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "onnxruntime", marker = "sys_platform == 'darwin'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3d/70/279a2ab11f861d10567e0a965cd15ffe452125b204dd2e0ec198c7d00aae/onnxruntime_ep_mlx-0.31.2.tar.gz", hash = "sha256:49e6953ea7f40d4666ba52acdf213c215953566f47e03a7ece24ecf0674b5539", size = 595229, upload-time = "2026-11-17T04:28:49.502Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9c/70/ae1521f8aa9ac29ab22b248e524bdc4e0113bb347866e167c7ab8c11760b/onnxruntime_ep_mlx-0.31.2-py3-none-macosx_14_0_arm64.whl", hash = "sha256:88b95d4ed81b2710e72c2acf89daeb0aabff5cccca5d36e7ec3d30a58dfbf53f", size = 46248601, upload-time = "2026-11-17T04:28:46.54Z" },
+]
+
+[[package]]
 name = "onnxruntime-ep-nv-tensorrt-rtx-cu13"
 version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1209,11 +1221,11 @@ wheels = [
 
 [[package]]
 name = "onnxruntime-ep-openvino"
-version = "1.8.1"
+version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/01/4e72a8a65b584f01d6e59eb453bae397b82b2e51df1b5c94efa05e17800b/onnxruntime_ep_openvino-1.8.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:3832643158c8c187fcab6db661cde2a8c06a2b3559d95d0f2411ac0e51c5e924", size = 52587628, upload-time = "2026-10-26T05:00:42.704Z" },
-    { url = "https://files.pythonhosted.org/packages/75/98/224ead07344390258ae0515ed285ba2951e9c1405f4507443a03bb7dd5c7/onnxruntime_ep_openvino-1.8.1-py3-none-win_amd64.whl", hash = "sha256:1acd878be173b02bb8b953460f2f59b121e5f6e47ebc6aad490c0590cf6718fb", size = 75824318, upload-time = "2026-10-26T05:00:51.017Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/01/456c195870a76af4e035046042910b4974d52ea5a8fb268765eea14e1766/onnxruntime_ep_openvino-1.9.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:dc354a128868312a98bce8adf2540b8eb4c40190f307d55f2227d8979b28bc40", size = 53313683, upload-time = "2026-12-15T09:34:42.784Z" },
+    { url = "https://files.pythonhosted.org/packages/56/6f/b841c536a08957bbad08690eb96de434cb2f73d0aa23a11cb9a394aea290/onnxruntime_ep_openvino-1.9.0-py3-none-win_amd64.whl", hash = "sha256:b972a7f4f8fe1221b51aab8b4caf05b64a88e281e78455357b116eae0d44ddd2", size = 77716817, upload-time = "2026-12-15T09:34:50.509Z" },
 ]
 
 [[package]]
@@ -1568,12 +1580,12 @@ name = "pyrnnoise"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "(sys_platform == 'linux' or sys_platform == 'win32') and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
+    "(sys_platform == 'linux' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard') or (sys_platform == 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard')",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
     "sys_platform == 'linux' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform == 'win32' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
-    "(sys_platform == 'linux' or sys_platform == 'win32') and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
+    "(sys_platform == 'linux' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard') or (sys_platform == 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard')",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
 ]
 dependencies = [
@@ -1968,12 +1980,12 @@ name = "torch"
 version = "2.15.0+cpu"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
-    "(sys_platform == 'linux' or sys_platform == 'win32') and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
+    "(sys_platform == 'linux' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard') or (sys_platform == 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard')",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra == 'extra-13-voice-changer-standard'",
     "sys_platform == 'linux' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform == 'win32' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
-    "(sys_platform == 'linux' or sys_platform == 'win32') and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
+    "(sys_platform == 'linux' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard') or (sys_platform == 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard')",
     "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-13-voice-changer-nvidia' and extra != 'extra-13-voice-changer-standard'",
 ]
 dependencies = [
@@ -2147,14 +2159,15 @@ nvidia = [
     { name = "nvidia-cufft", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "nvidia-curand", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "onnxruntime-ep-nv-tensorrt-rtx-cu13", marker = "(platform_machine == 'AMD64' and sys_platform == 'win32') or sys_platform == 'linux'" },
-    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' or platform_machine == 'x86_64') and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (platform_machine == 'x86_64' and sys_platform == 'win32')" },
     { name = "onnxruntime-ep-webgpu", marker = "sys_platform == 'linux'" },
     { name = "onnxruntime-gpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
 standard = [
-    { name = "onnxruntime", marker = "sys_platform != 'win32'" },
+    { name = "onnxruntime", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "onnxruntime-directml", marker = "sys_platform == 'win32'" },
-    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' or platform_machine == 'x86_64') and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "onnxruntime-ep-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine == 'AMD64' and sys_platform == 'win32') or (platform_machine == 'x86_64' and sys_platform == 'win32')" },
     { name = "onnxruntime-ep-webgpu", marker = "sys_platform == 'linux'" },
 ]
 
@@ -2179,20 +2192,22 @@ requires-dist = [
     { name = "librosa", specifier = ">=0.10.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15.0" },
     { name = "numpy", specifier = ">=2.0.0" },
-    { name = "nvidia-cublas", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'nvidia'", specifier = ">=13.0.0,<14" },
-    { name = "nvidia-cuda-runtime", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'nvidia'", specifier = ">=13.0.0,<14" },
-    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'nvidia'", specifier = ">=9.1.0" },
-    { name = "nvidia-cufft", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'nvidia'", specifier = ">=12.0.0" },
-    { name = "nvidia-curand", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'nvidia'", specifier = ">=10.3.0" },
+    { name = "nvidia-cublas", marker = "(sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=13.0.0,<14" },
+    { name = "nvidia-cuda-runtime", marker = "(sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=13.0.0,<14" },
+    { name = "nvidia-cudnn-cu13", marker = "(sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=9.1.0" },
+    { name = "nvidia-cufft", marker = "(sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=12.0.0" },
+    { name = "nvidia-curand", marker = "(sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=10.3.0" },
     { name = "onnx", specifier = ">=1.16.0" },
-    { name = "onnxruntime", marker = "sys_platform != 'win32' and extra == 'standard'", specifier = ">=1.24.4" },
+    { name = "onnxruntime", marker = "sys_platform == 'darwin' and extra == 'standard'", specifier = ">=1.31.0,<1.33.0" },
+    { name = "onnxruntime", marker = "sys_platform == 'linux' and extra == 'standard'", specifier = ">=1.24.4" },
     { name = "onnxruntime-directml", marker = "sys_platform == 'win32' and extra == 'standard'", specifier = ">=1.20.0" },
+    { name = "onnxruntime-ep-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'standard'", specifier = ">=0.31.2,<0.32.0" },
     { name = "onnxruntime-ep-nv-tensorrt-rtx-cu13", marker = "(platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'nvidia') or (sys_platform == 'linux' and extra == 'nvidia')", specifier = ">=0.5.0" },
-    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' or platform_machine == 'x86_64') and ((sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia'))", specifier = ">=1.8.0" },
-    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' or platform_machine == 'x86_64') and ((sys_platform == 'linux' and extra == 'standard') or (sys_platform == 'win32' and extra == 'standard'))", specifier = ">=1.8.0" },
+    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' and sys_platform == 'linux' and extra == 'nvidia') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'nvidia') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'nvidia') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=1.9.0" },
+    { name = "onnxruntime-ep-openvino", marker = "(platform_machine == 'AMD64' and sys_platform == 'linux' and extra == 'standard') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'standard') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'standard') or (platform_machine == 'x86_64' and sys_platform == 'win32' and extra == 'standard')", specifier = ">=1.9.0" },
     { name = "onnxruntime-ep-webgpu", marker = "sys_platform == 'linux' and extra == 'nvidia'", specifier = ">=0.6.0" },
     { name = "onnxruntime-ep-webgpu", marker = "sys_platform == 'linux' and extra == 'standard'", specifier = ">=0.6.0" },
-    { name = "onnxruntime-gpu", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'nvidia'", specifier = ">=1.27.0,<1.33.0" },
+    { name = "onnxruntime-gpu", marker = "(sys_platform == 'linux' and extra == 'nvidia') or (sys_platform == 'win32' and extra == 'nvidia')", specifier = ">=1.27.0,<1.33.0" },
     { name = "onnxscript", specifier = ">=0.1.0" },
     { name = "portpicker", specifier = ">=1.6.0" },
     { name = "pydantic", specifier = ">=2.6.0" },

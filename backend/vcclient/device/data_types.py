@@ -9,13 +9,15 @@ if TYPE_CHECKING:
 
     import onnxruntime
 
+    from .rvc_trim_patch import RvcTrimPlan
+
 ExecutionProviderType = Literal[
     "cpu",
     "cuda",
     "tensorrt_rtx",
     "directml",
     "openvino",
-    "coreml",
+    "mlx",
     "webgpu",
 ]
 
@@ -55,11 +57,14 @@ class DeviceConfig(BaseModel):
     )
     metadata: dict[str, Any] = Field(
         default_factory=dict,
-        description="Provider-specific metadata (DXGI LUID, OpenVINO 'ov_device', CoreML 'compute_units', etc.).",
+        description="Provider-specific metadata (DXGI LUID, OpenVINO 'ov_device', discrete GPU flag, etc.).",
     )
 
     def is_cpu(self) -> bool:
-        return self.id == 0 or self.provider == "cpu" or self.device_type == "CPU"
+        return self.provider == "cpu" or self.device_type == "CPU"
+
+    def is_openvino_cpu(self) -> bool:
+        return self.provider == "openvino" and self.device_type == "CPU"
 
     def _fallback_to_cpu(self, requested_ep: str) -> tuple[list[str], list[dict[str, Any]]]:
         from vcclient.logger import logger
@@ -78,10 +83,11 @@ class DeviceConfig(BaseModel):
         model_format: str = "NeuralNetwork",
         require_static_shapes: bool = False,
         target_frames: int | None = None,
+        enable_cuda_graph: bool = False,
         **kwargs: Any,
     ) -> tuple[list[str], list[dict[str, Any]]]:
         """Resolve ONNX Runtime execution provider and options for this device descriptor."""
-        if self.is_cpu():
+        if self.provider == "cpu":
             from .providers.cpu import resolve_cpu_provider
 
             return resolve_cpu_provider()
@@ -89,7 +95,7 @@ class DeviceConfig(BaseModel):
         if self.provider == "cuda":
             from .providers.cuda import resolve_cuda_device_provider
 
-            return resolve_cuda_device_provider(self)
+            return resolve_cuda_device_provider(self, enable_cuda_graph=enable_cuda_graph)
 
         if self.provider == "directml":
             from .providers.directml import resolve_dml_device_provider
@@ -100,23 +106,17 @@ class DeviceConfig(BaseModel):
             from .providers.openvino import is_openvino_available, resolve_openvino_device_provider
 
             if not is_openvino_available():
+                if self.is_openvino_cpu():
+                    raise RuntimeError("OpenVINO CPU device unavailable")
                 return self._fallback_to_cpu("OpenVINOExecutionProvider")
             return resolve_openvino_device_provider(self)
 
-        if self.provider == "coreml":
-            import onnxruntime as ort
+        if self.provider == "mlx":
+            from .providers.mlx import is_mlx_available, resolve_mlx_device_provider
 
-            if "CoreMLExecutionProvider" in ort.get_available_providers():
-                from .providers.coreml import resolve_coreml_device_provider
-
-                return resolve_coreml_device_provider(
-                    self,
-                    model_format=model_format,
-                    require_static_shapes=require_static_shapes,
-                    target_frames=target_frames,
-                    **kwargs,
-                )
-            return self._fallback_to_cpu("CoreMLExecutionProvider")
+            if not is_mlx_available():
+                return self._fallback_to_cpu("MLXExecutionProvider")
+            return resolve_mlx_device_provider(self)
 
         if self.provider == "tensorrt_rtx":
             from .providers.tensorrt_rtx import is_tensorrt_rtx_available
@@ -143,6 +143,7 @@ class DeviceConfig(BaseModel):
         so: onnxruntime.SessionOptions | None = None,
         *,
         patch_type: str | None = None,
+        providers_list: list[str] | None = None,
     ) -> onnxruntime.SessionOptions:
         """Configure SessionOptions with hardware/EP-specific performance and stability flags."""
         import onnxruntime as ort
@@ -151,7 +152,17 @@ class DeviceConfig(BaseModel):
             so = ort.SessionOptions()
             so.log_severity_level = 3
 
-        if self.provider == "openvino":
+        if self.provider == "cpu" or providers_list == ["CPUExecutionProvider"]:
+            from .providers.cpu import configure_cpu_session_options
+
+            configure_cpu_session_options(so)
+            return so
+
+        if self.provider == "directml":
+            from .providers.directml import configure_directml_session_options
+
+            configure_directml_session_options(so)
+        elif self.provider == "openvino":
             from .providers.openvino import configure_openvino_session_options
 
             configure_openvino_session_options(so, device=self)
@@ -159,6 +170,10 @@ class DeviceConfig(BaseModel):
             from .providers.tensorrt_rtx import configure_tensorrt_rtx_session_options
 
             configure_tensorrt_rtx_session_options(so, device=self, patch_type=patch_type)
+        elif self.provider == "mlx":
+            from .providers.mlx import configure_mlx_session_options
+
+            configure_mlx_session_options(so, patch_type=patch_type)
         elif self.provider == "webgpu":
             from .providers.webgpu import configure_webgpu_session_options
 
@@ -173,6 +188,7 @@ class DeviceConfig(BaseModel):
         *,
         target_frames: int | None = None,
         upsample_rate: int = 400,
+        trim_plan: RvcTrimPlan | None = None,
     ) -> tuple[onnxruntime.InferenceSession, list[str], list[dict[str, Any]]]:
         """Create an ONNX InferenceSession optimized for this compute device descriptor.
 
@@ -188,25 +204,42 @@ class DeviceConfig(BaseModel):
         target_device = self
         extra_resolve_kwargs: dict[str, Any] = {}
 
-        # 1. Delegate provider-specific device/model preparation and static shape tuning
-        if target_device.provider == "openvino":
+        del upsample_rate
+        if patch_type == "rvc" and trim_plan is not None and trim_plan.is_trimmed:
+            from .rvc_trim_patch import patch_rvc_model_for_progressive_trim
+
+            model_payload, _ = patch_rvc_model_for_progressive_trim(model_payload, trim_plan)
+
+        # 1. Delegate provider-specific device/model preparation
+        if target_device.is_openvino_cpu():
+            from .providers.openvino_cpu import prepare_model
+
+            model_payload = prepare_model(target_device, model_payload, patch_type, target_frames)
+        elif target_device.provider == "openvino":
             from .providers.openvino import prepare_openvino_model
 
             target_device, model_payload = prepare_openvino_model(target_device, model_payload, patch_type)
-        elif target_device.provider == "coreml":
-            from .providers.coreml import prepare_coreml_model
+        elif target_device.provider == "tensorrt_rtx":
+            from .providers.tensorrt_rtx import prepare_tensorrt_rtx_model
 
-            model_payload, extra_resolve_kwargs = prepare_coreml_model(
-                target_device,
-                model_payload,
-                patch_type,
-                target_frames=target_frames,
-                upsample_rate=upsample_rate,
-            )
+            model_payload, patch_type = prepare_tensorrt_rtx_model(model_payload, patch_type)
+        elif target_device.provider == "mlx":
+            from .providers.mlx import prepare_mlx_model
+
+            model_payload = prepare_mlx_model(model_payload, patch_type)
+
+        if target_device.provider == "cuda" and patch_type == "rvc_boost_fused":
+            extra_resolve_kwargs["enable_cuda_graph"] = True
 
         # 2. Resolve provider options and configure session options
         providers_list, provider_options = target_device._resolve_provider(**extra_resolve_kwargs)
-        so = target_device._configure_session_options(so, patch_type=patch_type)
+        if patch_type in ("embedder", "fcpe") and (
+            target_device.provider == "cpu" or providers_list == ["CPUExecutionProvider"]
+        ):
+            from .providers.cpu import prepare_cpu_model
+
+            model_payload = prepare_cpu_model(model_payload, patch_type)
+        so = target_device._configure_session_options(so, patch_type=patch_type, providers_list=providers_list)
 
         # 3. Instantiate InferenceSession
         path_or_bytes = str(model_payload) if isinstance(model_payload, Path) else model_payload
@@ -223,6 +256,15 @@ class DeviceConfig(BaseModel):
                 providers=providers_list,
                 provider_options=provider_options,
             )
+
+        if target_device.is_openvino_cpu():
+            session.disable_fallback()
+            if "OpenVINOExecutionProvider" not in session.get_providers():
+                raise RuntimeError("OpenVINO CPU session unavailable")
+        if target_device.provider == "mlx":
+            from .providers.mlx import wrap_mlx_session
+
+            session = wrap_mlx_session(session)
 
         name = (
             model_payload.name

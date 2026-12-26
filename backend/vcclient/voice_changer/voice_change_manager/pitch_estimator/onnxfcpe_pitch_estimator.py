@@ -69,6 +69,62 @@ class FCPEOnnxPitchEstimator(PitchEstimator):
         self._buf_slot = slot ^ 1
         return self._coarse_bufs[slot], self._pitch_bufs[slot], self._mel_scratch
 
+    def estimate_raw(
+        self,
+        audio: np.ndarray,
+        sample_rate: int = 16000,
+        window_length: int = 160,
+        silence_front_sec: float = 0.0,
+    ) -> np.ndarray:
+        del sample_rate, silence_front_sec
+        try:
+            if not isinstance(audio, np.ndarray):
+                raise TypeError(f"audio should be np.ndarray, got {type(audio)}")
+            if audio.ndim != 1:
+                raise RuntimeError(
+                    f"Exception in {self.__class__.__name__} audio.ndim is not 1 (size: {audio.ndim}, {audio.shape})"
+                )
+
+            pitch_length = audio.shape[0] // window_length
+
+            # FCPE requires minimum samples for pre-pad 432 (safe threshold: 3200 samples = 0.2s)
+            min_samples = 3200
+            if audio.shape[0] >= min_samples and audio.dtype == np.float32 and audio.flags.c_contiguous:
+                input_audio = audio.reshape(1, audio.shape[0], 1)
+            else:
+                target_samples = max(min_samples, audio.shape[0])
+                if self._input_buf is None or self._input_buf.shape[1] != target_samples:
+                    self._input_buf = np.empty((1, target_samples, 1), dtype=np.float32)
+                pad_size = target_samples - audio.shape[0]
+                if pad_size > 0:
+                    self._input_buf[0, :pad_size, 0].fill(0.0)
+                np.copyto(self._input_buf[0, pad_size:, 0], audio, casting="unsafe")
+                input_audio = self._input_buf
+
+            runner = self._ort_runner
+            if runner is None:
+                runner = OrtSingleOutputRunner(
+                    device_index=(self.device.device_index if self.device is not None else 0)
+                )
+                self._ort_runner = runner
+            raw_f0 = runner.run(
+                self.onnx_session,
+                "f0_hz",
+                {"audio": input_audio},
+            )
+            f0 = np.asarray(raw_f0).reshape(-1)
+            if pitch_length == 0:
+                return f0[:0]
+            if f0.shape[0] > pitch_length:
+                f0 = f0[f0.shape[0] - pitch_length :]
+            if not f0.flags.writeable:
+                f0 = f0.copy()
+            sanitize_nonfinite_inplace(f0)
+            np.maximum(f0, 0.0, out=f0)
+            return f0
+        except Exception as e:
+            raise RuntimeError(f"Exception in {self.__class__.__name__}: {e}") from e
+
     def estimate(
         self,
         audio: np.ndarray,
@@ -94,31 +150,12 @@ class FCPEOnnxPitchEstimator(PitchEstimator):
                 )
 
             pitch_length = audio.shape[0] // window_length
-
-            # FCPE requires minimum samples for pre-pad 432 (safe threshold: 3200 samples = 0.2s)
-            min_samples = 3200
-            if audio.shape[0] >= min_samples and audio.dtype == np.float32 and audio.flags.c_contiguous:
-                input_audio = audio.reshape(1, audio.shape[0], 1)
-            else:
-                target_samples = max(min_samples, audio.shape[0])
-                if self._input_buf is None or self._input_buf.shape[1] != target_samples:
-                    self._input_buf = np.empty((1, target_samples, 1), dtype=np.float32)
-                pad_size = target_samples - audio.shape[0]
-                if pad_size > 0:
-                    self._input_buf[0, :pad_size, 0].fill(0.0)
-                np.copyto(self._input_buf[0, pad_size:, 0], audio, casting="unsafe")
-                input_audio = self._input_buf
-
-            runner = self._ort_runner
-            if runner is None:
-                runner = OrtSingleOutputRunner()
-                self._ort_runner = runner
-            raw_f0 = runner.run(
-                self.onnx_session,
-                "f0_hz",
-                {"audio": input_audio},
+            f0 = self.estimate_raw(
+                audio,
+                sample_rate=sample_rate,
+                window_length=window_length,
+                silence_front_sec=silence_front_sec,
             )
-            f0 = np.asarray(raw_f0).reshape(-1)
             f0_coarse, pitch, mel_scratch = self._acquire_output_buffers(pitch_length)
             pitch_row = pitch[0]
             if f0.shape[0] < pitch_length:
@@ -128,8 +165,6 @@ class FCPEOnnxPitchEstimator(PitchEstimator):
             elif pitch_length > 0:
                 np.copyto(pitch_row, f0[f0.shape[0] - pitch_length :], casting="unsafe")
 
-            sanitize_nonfinite_inplace(pitch)
-            np.maximum(pitch, 0.0, out=pitch)
             if up_key != 0:
                 pitch *= pow(2.0, up_key / 12.0)
 

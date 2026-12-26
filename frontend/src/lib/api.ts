@@ -3,6 +3,7 @@ import { ApiError, type ApiErrorCode } from './api-error';
 import {
   formatEmbedderLabel,
   isEmbedderSelection,
+  type BoostIndexDisabledReason,
   type ConfigurationEdits,
   type ConfigurationSnapshot,
   type ConfirmedConfiguration,
@@ -118,6 +119,7 @@ function parseRuntimeSnapshot(raw: unknown): SessionRuntimeSnapshot {
     indexRatio: numeric(snap.index_ratio),
     pitchEstimator: pitchEstimator || null,
     chunkSeconds: numeric(snap.chunk_sec),
+    boostMode: boolean(snap.boost_mode) ?? false,
   };
 }
 
@@ -136,6 +138,15 @@ function parseSessionState(raw: unknown): SessionStateSnapshot {
   const snapshot = state.snapshot === undefined || state.snapshot === null ? null : parseRuntimeSnapshot(state.snapshot);
   const lockedRaw = state.locked_fields ?? [];
   if (!Array.isArray(lockedRaw) || lockedRaw.some(item => typeof item !== 'string')) invalidResponse();
+  const rawBoostIndexReason = state.boost_index_disabled_reason ?? null;
+  if (
+    rawBoostIndexReason !== null
+    && rawBoostIndexReason !== 'zero_ratio'
+    && rawBoostIndexReason !== 'too_large'
+    && rawBoostIndexReason !== 'unsupported'
+  ) {
+    invalidResponse();
+  }
   return {
     status: status as SessionStatus,
     snapshot,
@@ -143,6 +154,7 @@ function parseSessionState(raw: unknown): SessionStateSnapshot {
     inputSampleRate: numeric(state.input_sample_rate),
     outputSampleRate: numeric(state.output_sample_rate),
     monitorSampleRate: numeric(state.monitor_sample_rate),
+    boostIndexDisabledReason: rawBoostIndexReason as BoostIndexDisabledReason | null,
     lastError: parseLastError(state.last_error),
   };
 }
@@ -194,6 +206,7 @@ function parseModel(entry: Record<string, unknown>): ModelSummary {
       metadataEmbedder,
       embChannels,
       chunkSeconds: numeric(entry.chunk_sec),
+      boostMode: boolean(entry.boost_mode) ?? false,
     },
   };
 }
@@ -450,7 +463,7 @@ export async function loadAudioOutputRates(
   return [...new Set(rates)].sort((a, b) => a - b);
 }
 
-export interface ComputeDevice { id: number; name: string }
+export interface ComputeDevice { id: number; name: string; provider?: string }
 export interface ComputeDeviceRecommendation extends ComputeDevice { recommendedChunkSeconds: number }
 
 export async function autoSelectComputeDevice(signal: AbortSignal): Promise<ComputeDeviceRecommendation> {
@@ -473,9 +486,11 @@ export async function loadComputeDevices(signal: AbortSignal): Promise<ComputeDe
     const device = object(item);
     if (!Number.isSafeInteger(device.id) || (device.id as number) < 0 || ids.has(device.id as number)) invalidResponse();
     if (typeof device.name !== 'string' || !device.name.trim()) invalidResponse();
+    if (device.provider !== undefined && typeof device.provider !== 'string') invalidResponse();
     const id = device.id as number;
     ids.add(id);
-    return { id, name: device.name };
+    const provider = typeof device.provider === 'string' && device.provider ? device.provider : undefined;
+    return provider ? { id, name: device.name, provider } : { id, name: device.name };
   });
 }
 
@@ -679,7 +694,7 @@ export async function updateModelSettings(id: string, edits: ModelEdits, signal:
     const raw = object(data);
     const model = parseModel(raw);
     if (model.id !== id || !model.settings) invalidResponse();
-    const changes: Record<string, number | string> = {};
+    const changes: Record<string, number | string | boolean> = {};
     if (edits.inputPitch !== undefined) {
       if (!Number.isInteger(edits.inputPitch) || edits.inputPitch < -12 || edits.inputPitch > 12) invalidResponse();
       changes.input_pitch_shift = edits.inputPitch;
@@ -703,6 +718,10 @@ export async function updateModelSettings(id: string, edits: ModelEdits, signal:
     if (edits.chunkSeconds !== undefined) {
       if (model.settings.chunkSeconds === null || !Number.isFinite(edits.chunkSeconds) || edits.chunkSeconds < 0.05 || edits.chunkSeconds > 5) invalidResponse();
       changes.chunk_sec = edits.chunkSeconds;
+    }
+    if (edits.boostMode !== undefined) {
+      if (typeof edits.boostMode !== 'boolean') invalidResponse();
+      changes.boost_mode = edits.boostMode;
     }
     try {
       const confirmed = object(await responseJson(await fetch(url, {

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from vcclient.device import DeviceConfig, OrtSingleOutputRunner, get_device
+from vcclient.device import DeviceConfig, OrtSingleOutputRunner, RvcTrimPlan, get_device
 from vcclient.voice_changer.data_types.voice_changer_data_types import RVCInferencerInfo
 
 from .rvc_inferencer import INT64_DTYPE, RVCInferencer, ensure_c_contiguous, extract_onnx_audio_output
@@ -22,12 +22,14 @@ class RVCInferencerOnnxNoF0(RVCInferencer):
         device_id: DeviceConfig | int | None = None,
         target_frames: int | None = None,
         sample_rate: int = 40000,
+        trim_plan: RvcTrimPlan | None = None,
     ):
         target = device if device is not None else (device_id if device_id is not None else 0)
         self.device = get_device(target) if isinstance(target, int) else target
         self.file = file
         self.device_id = self.device.id
         self.target_frames = target_frames
+        self.trim_plan = trim_plan
         self.sample_rate = sample_rate
         upsample_rate = sample_rate // 100 if sample_rate > 0 else 400
         self.onnx_session, self.candidate_onnx_providers, self.candidate_onnx_provider_options = (
@@ -36,6 +38,7 @@ class RVCInferencerOnnxNoF0(RVCInferencer):
                 patch_type="rvc",
                 target_frames=target_frames,
                 upsample_rate=upsample_rate,
+                trim_plan=trim_plan,
             )
         )
 
@@ -48,6 +51,7 @@ class RVCInferencerOnnxNoF0(RVCInferencer):
         self.inferencer_type_version = inferencer_type_version
         if self._ort_runner is not None:
             self._ort_runner.clear()
+            self._ort_runner = None
         return self
 
     def infer(
@@ -98,7 +102,9 @@ class RVCInferencerOnnxNoF0(RVCInferencer):
 
             runner = self._ort_runner
             if runner is None:
-                runner = OrtSingleOutputRunner()
+                runner = OrtSingleOutputRunner(
+                    device_index=(self.device.device_index if self.device is not None else 0)
+                )
                 self._ort_runner = runner
             raw_audio = runner.run(
                 self.onnx_session,

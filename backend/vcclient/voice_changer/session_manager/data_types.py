@@ -9,12 +9,14 @@ from vcclient.server.api_common import ApiErrorResponse
 from ..voice_changer_const import PitchEstimatorType, VoiceChangerInputMode
 
 SessionStatus: TypeAlias = Literal["stopped", "starting", "running"]
+BoostIndexDisabledReason: TypeAlias = Literal["zero_ratio", "too_large", "unsupported"]
 
 LOCKED_SESSION_FIELDS: tuple[str, ...] = (
     "model_id",
     "chunk_sec",
     "pitch_estimator",
     "extra_frame_sec",
+    "boost_mode",
     "compute_device_id",
     "input_mode",
     "audio_input_device_index",
@@ -43,6 +45,7 @@ class SessionSnapshot(BaseModel):
     chunk_sec: float = 0.5
     pitch_estimator: PitchEstimatorType = "rmvpe"
     extra_frame_sec: float = 0.5
+    boost_mode: bool = False
     compute_device_id: int = Field(
         default=0,
         validation_alias=AliasChoices("compute_device_id", "gpu_device_id_int"),
@@ -94,4 +97,5 @@ class SessionState(BaseModel):
     input_sample_rate: int | None = None
     output_sample_rate: int | None = None
     monitor_sample_rate: int | None = None
+    boost_index_disabled_reason: BoostIndexDisabledReason | None = None
     last_error: ApiErrorResponse | None = None

@@ -35,6 +35,7 @@ export async function mockSession(page: Page, options: { expandSections?: boolea
     inputSampleRate: 48000,
     outputSampleRate: 48000,
     monitorSampleRate: null as number | null,
+    boostIndexDisabledReason: null as 'zero_ratio' | 'too_large' | 'unsupported' | null,
     lastError: null as { code: string; message: string; details: Record<string, unknown> } | null,
     get active() { return activeFlag; },
     set active(value: boolean) {
@@ -65,6 +66,8 @@ export async function mockSession(page: Page, options: { expandSections?: boolea
     gate: null as Promise<void> | null,
     modelGate: null as Promise<void> | null,
     sessionGate: null as Promise<void> | null,
+    sessionGetGate: null as Promise<void> | null,
+    startupPollCount: 0,
     asyncStartError: null as { code: string; message: string; details?: Record<string, unknown> } | null,
     modelStatus: 200,
     writes: [] as Record<string, unknown>[],
@@ -86,14 +89,30 @@ export async function mockSession(page: Page, options: { expandSections?: boolea
         index_ratio: activeModel?.index_ratio ?? 0,
         chunk_sec: activeModel?.chunk_sec ?? 0.5,
         pitch_estimator: activeModel?.pitch_estimator ?? 'rmvpe',
+        boost_mode: Boolean(activeModel?.boost_mode),
         ...snapshotValue,
         pass_through: state.passThrough,
         recording: state.recording,
       };
+      let boostIndexReason: 'zero_ratio' | 'too_large' | 'unsupported' | null = null;
+      if (status === 'running' && snap?.boost_mode === true) {
+        if (state.boostIndexDisabledReason !== null) {
+          boostIndexReason = state.boostIndexDisabledReason;
+        } else if (activeModel?.has_index === true && Number(snap.index_ratio ?? 0) <= 0) {
+          boostIndexReason = 'zero_ratio';
+        }
+      }
+      const lockedFields = snap?.boost_mode === true
+        ? [
+            ...LOCKED_SESSION_FIELDS,
+            'formant_shift',
+            ...(status === 'starting' || boostIndexReason !== null ? ['index_ratio'] : []),
+          ]
+        : LOCKED_SESSION_FIELDS;
       return {
         status,
         snapshot: snap,
-        locked_fields: LOCKED_SESSION_FIELDS,
+        locked_fields: lockedFields,
         input_sample_rate: status === 'running' ? state.inputSampleRate : null,
         output_sample_rate: status === 'running' ? state.outputSampleRate : null,
         monitor_sample_rate: status === 'running'
@@ -101,6 +120,7 @@ export async function mockSession(page: Page, options: { expandSections?: boolea
             ? (state.monitorSampleRate ?? 48000)
             : null)
           : null,
+        boost_index_disabled_reason: boostIndexReason,
         last_error: state.lastError,
       };
     },
@@ -236,6 +256,10 @@ export async function mockSession(page: Page, options: { expandSections?: boolea
       --state.inFlight;
     } else if (path === '/api/session') {
       if (request.method() === 'GET') {
+        if (startingFlag && state.sessionGetGate) {
+          state.startupPollCount += 1;
+          await state.sessionGetGate;
+        }
         if (state.infoFail) {
           return route.fulfill({ status: 503, json: { code: 'internal_error', message: 'Session status unavailable' } });
         }
@@ -335,8 +359,15 @@ export async function mockSession(page: Page, options: { expandSections?: boolea
       }
 
       // Live session update while running
-      const activeSnap = (state.buildSessionResponse().snapshot ?? {}) as Record<string, unknown>;
+      const currentResp = state.buildSessionResponse();
+      const activeSnap = (currentResp.snapshot ?? {}) as Record<string, unknown>;
       const conflicting = LOCKED_SESSION_FIELDS.filter(field => payload[field] !== activeSnap[field]);
+      if (activeSnap.boost_mode === true && payload.formant_shift !== activeSnap.formant_shift) {
+        conflicting.push('formant_shift');
+      }
+      if (currentResp.locked_fields.includes('index_ratio') && payload.index_ratio !== activeSnap.index_ratio) {
+        conflicting.push('index_ratio');
+      }
       if (conflicting.length > 0) {
         --state.inFlight;
         return route.fulfill({

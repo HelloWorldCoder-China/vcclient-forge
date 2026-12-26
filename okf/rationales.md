@@ -3,7 +3,7 @@ type: index
 title: "VCClient Forge Architectural & Design Rationales"
 description: "Consolidated reference of why VCClient Forge made its core architectural and product decisions, with links to supporting OKF documents."
 tags: [rationales, architecture, decisions, tradeoffs, okf]
-timestamp: 2026-11-16T00:00:00Z
+timestamp: 2026-12-24T00:00:00Z
 ---
 
 # VCClient Forge Architectural & Design Rationales
@@ -124,3 +124,38 @@ Unlike upstream `w-okada/voice-changer`—which allowed changing GPU devices and
 - Details:
   - [Frontend API Integration](./frontend-architecture-and-roadmap.md#frontend-api-integration)
   - [Why Fixed-Length Chunks Are the Design Choice](./server-first-architecture-and-static-pipeline-roadmap.md#22-why-fixed-length-inference-chunks-are-the-design-choice)
+
+### Why Forge configures CPU `SessionOptions` with bounded intra-op threads, controlled spinning, and cached `QUInt8` embedders
+
+ONNX Runtime ignores threading keys inside `CPUExecutionProvider` `provider_options`, leaving Forge's three sequential sessions (`ContentVec` -> `RMVPE` -> `RVC`) at `intra_op_num_threads=0` and `allow_spinning="1"`. Because each session keeps its own thread pool, spinning workers from finished stages can contend for cores during subsequent stages. The five-architecture study established `ORT_SEQUENTIAL` and `max(1, min(8, (os.cpu_count() or 2) // 2))` intra-op threads with spinning disabled during Standard Mode. Forge now enables intra-op spinning in both modes with `session.force_spinning_stop="1"` to release workers after each inference. On CPU, Forge also caches pure ONNX/NumPy per-channel `QUInt8` dynamic quantization for constant-weight embedder `MatMul` nodes under `CpuOnnxCacheDir` (avoiding `onnxruntime.quantization`'s transitive `torch` import): x86-64 `CPUExecutionProvider` lacks native FP16 kernels (making selective FP16 `1.6–1.8x` slower due to `Cast` insertion), whereas `QUInt8` `MatMulInteger` uses MLAS integer SIMD kernels (`AVX2` / `AVX-512 VNNI` / `ARM NEON` `UDOT`) and cuts embedder size from `378.6` to `122.45 MB`.
+
+- Details:
+  - [CPU Execution Provider SessionOptions & Threading Rationale](./cpu-session-options-and-threading-rationale.md)
+
+### Why Forge aligns RMVPE inputs to 32 frames and caps Extra context at 2.0 seconds
+
+RMVPE's 5-stage U-Net produces non-monotonic pitch and voicing errors when input lengths are not aligned to 32 centered STFT mel frames (`160 * (32 * n - 1)` samples at 16 kHz). Aligning inputs makes causal F0 error decrease monotonically, converging around `effective Extra ≈ 1.75–2.0 s` (`0.0339–0.0226 cents` mean diff and `0.000%` voicing mismatch at `chunk = 0.1 s` vs. a causal `Extra ≈ 5 s` reference). Forge tracks `extra_frame_sec` rather than clamping RMVPE to a minimal `310 ms` block (which leaves `p99 = 28.85 cents`, `max = 96.85 cents`, and `1.048%` voicing mismatch) while using rolling raw-Hz F0 history to fill the `0–31` oldest Extra frames trimmed by alignment. Capping `extra_frame_sec` at `2.0 s` (down from legacy `10 s`) keeps front-end compute (`ContentVec`, `RMVPE`, `TextEncoder`) and slider resolution focused where pitch gains actually occur, because extending `Extra` from `2 s` to `4 s` changes RMVPE mean pitch difference by `< 0.02 cents`.
+
+- Details:
+  - [RMVPE Input-Length Alignment, Causal Accuracy, and the 2-Second Extra-Frame Cap](./rmvpe-input-length-and-extra-frame-rationale.md)
+
+### Why Boost Mode unifies all EPs onto single-graph fusion (`BoostFusedRunner`)
+
+After evaluating both 3-session `"cuda"` `OrtValue` chaining (`BoostGpuChainRunner`, later removed) and monolithic static-shape fusion on RTX 4090 and RTX 3050 Laptop GPU, Boost Mode unifies all supported Execution Providers (`tensorrt_rtx`, `cuda`, `directml`, `cpu`, `openvino` GPU, `mlx`, and `webgpu`) onto one monolithic static-shape fused session (`BoostFusedRunner`). Fusing `Embedder`, pitch estimation (`RMVPE`/`FCPE`), rolling raw-Hz F0 history, optional fixed formant warp, Mel quantization, and progressively trimmed `RVC` removes cross-session dispatch and intermediate host copies (and uses cached `QUInt8` embedder quantization and bounded intra-op spinning on CPU). On `CUDA`, baking `rvc_p_len`, rewriting `STFT` to `Conv1D` DFT, and selective FP16 (including `FCPE` Conformer-backbone FP16 after `fold_fcpe_squeeze_if()`) unlock whole-pipeline `enable_cuda_graph=1` capture with faster startup and model switching. On `TensorRT-RTX`, selective FP16 with runtime `p_len` and fixed `"cuda"` `OrtValue` `IOBinding` (plus `cudart` D2D pitch-history copy) delivers the lowest per-chunk latency and better tolerance to GPU/VRAM downclocking, while `DirectML`, `OpenVINO` GPU, and `MLX` apply matching selective FP16 and backend-specific graph rewrites (`MLX` gates F0 Boost Mode to `FCPE` in the macOS UI). `boost_mode` is stored per model (`params.json` / `/api/models/{model_id}`), disables `index_ratio` while ON, and locks `formant_shift` while running so `formant_shift=0` removes the `+3` semitone decoder reserve while keeping live `pitch_shift` and `input_pitch_shift` adjustments.
+
+- Details:
+  - [Boost Mode Architecture & Per-EP Dispatch Rationale](./boost-mode-architecture-and-ep-dispatch-rationale.md)
+
+### Why Forge uses `sinc_medium` for `VoiceChanger` I/O resampling
+
+`VoiceChanger` (`resampler_in`, `resampler_out`, and `resampler_monitor`) previously used `libsamplerate`'s `sinc_best`. On an 80 ms chunk on the reference Windows workstation, `sinc_best` holds `143` samples (`8.94 ms`) on `48 kHz -> 16 kHz` input and `172` samples (`3.58 ms`) on `40 kHz -> 48 kHz` output (`215` samples / `4.48 ms` on `32 kHz -> 48 kHz`), totaling `12.52 ms` (`13.42 ms` for 32 kHz models) of streaming lookahead latency plus `~2.10 ms` of isolated CPU time (`~3.17 ms` with monitor output enabled).
+
+Switching `IO_RESAMPLER_CONVERTER` in `backend/vcclient/voice_changer/voice_change_manager/voice_changer.py` to `sinc_medium` lowers I/O lookahead to `4.05 ms` (`2.88 ms` in + `1.17 ms` out; `4.34 ms` for 32 kHz models)—a reduction of `8.47 ms` (`9.08 ms` for 32 kHz)—and cuts isolated CPU time to `~0.69 ms` (`~1.04 ms` with monitor output). That captures ~78–79% of the latency and CPU reduction available from `sinc_fastest` while keeping `libsamplerate`'s 90% Nyquist passband (~121 dB SNR; flat to 7.2 kHz at 16 kHz, 18.0 kHz at 40 kHz, and 14.4 kHz at 32 kHz).
+
+`sinc_fastest` was not selected for `VoiceChanger` I/O despite offering a further `1.69 ms` input and `0.67 ms` output lookahead reduction (`40 kHz -> 48 kHz`). In feature and pitch comparisons against `sinc_best` on `48 kHz -> 16 kHz` input:
+
+- On 48 kHz full-band speech (`~20 kHz` bandwidth), `sinc_fastest` lowered `ContentVec` `unit12` `p5` cosine similarity from `0.9953` (`sinc_medium`) to `0.9813` and reduced the FAISS Top-1 ID match rate on `つくよみちゃん` from `88.7%` to `83.2%`.
+- On JVS 3-speaker speech, `sinc_fastest` raised `FCPE` `p95` pitch deviation from `6.11` to `13.08 cents` (`V/UV` agreement `99.79% -> 99.24%`).
+- `RMVPE` stayed within `0.13 cents` median under both `sinc_medium` and `sinc_fastest`.
+
+Unity-ratio paths (`ratio == 1.0`, such as 48 kHz models paired with 48 kHz devices) continue to bypass `libsamplerate` entirely. Conditional helper stages—`RnnoiseProcessor` when `input_sample_rate != 48000`, `InputPitchShifter`, and stateless `_resample_formant_output`—remain on `sinc_fastest`.

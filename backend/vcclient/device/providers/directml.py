@@ -25,6 +25,21 @@ def setup_directml_runtime() -> None:
     _directml_runtime_initialized = True
 
 
+def is_directml_available() -> bool:
+    """Check if DmlExecutionProvider is available in the current runtime environment."""
+    setup_directml_runtime()
+    if "DmlExecutionProvider" in onnxruntime.get_available_providers():
+        return True
+    if hasattr(onnxruntime, "get_ep_devices"):
+        try:
+            for d in onnxruntime.get_ep_devices():
+                if getattr(d, "ep_name", "") == "DmlExecutionProvider":
+                    return True
+        except Exception:
+            pass
+    return False
+
+
 def _filter_directml_devices(
     raw_devices: list[dict[str, str]],
 ) -> list[dict[str, str]]:
@@ -75,6 +90,9 @@ def detect_windows_gpus() -> list[GPUInfo]:
     (matching DXGI adapter indexes directly and deduplicating virtual compute adapters),
     falling back to PowerShell CIM if native EP inspection is unavailable.
     """
+    if not is_directml_available():
+        return []
+
     gpu_list: list[GPUInfo] = []
 
     # 1. Native ONNX Runtime EP device discovery (fast, accurate DXGI adapter index)
@@ -147,6 +165,12 @@ def detect_windows_gpus() -> list[GPUInfo]:
     except Exception as e:
         logger.debug("Windows GPU detection skipped: %s", e)
     return gpu_list
+
+
+def configure_directml_session_options(so: onnxruntime.SessionOptions) -> None:
+    """Configure SessionOptions required by DmlExecutionProvider."""
+    so.enable_mem_pattern = False
+    so.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
 
 
 def resolve_dml_device_provider(

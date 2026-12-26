@@ -1,4 +1,5 @@
 export type SessionStatus = 'stopped' | 'starting' | 'running';
+export type BoostIndexDisabledReason = 'zero_ratio' | 'too_large' | 'unsupported';
 export type InputMode = 'server' | 'client';
 export type PitchEstimator = 'rmvpe' | 'fcpe';
 export type EmbedderName = 'contentvec' | 'japanese-hubert-base';
@@ -75,6 +76,7 @@ export interface ModelSettingsSnapshot {
   metadataEmbedder?: string | null;
   embChannels?: 256 | 768 | null;
   chunkSeconds: number | null;
+  boostMode: boolean;
 }
 
 export interface ModelEdits {
@@ -84,6 +86,7 @@ export interface ModelEdits {
   indexRatio?: number;
   pitchEstimator?: PitchEstimator;
   chunkSeconds?: number;
+  boostMode?: boolean;
 }
 
 export interface ConfigurationEdits {
@@ -131,6 +134,7 @@ export interface SessionRuntimeSnapshot extends ConfigurationSnapshot {
   indexRatio: number | null;
   pitchEstimator: string | null;
   chunkSeconds: number | null;
+  boostMode: boolean;
 }
 
 export interface SessionStateSnapshot {
@@ -140,6 +144,7 @@ export interface SessionStateSnapshot {
   inputSampleRate: number | null;
   outputSampleRate: number | null;
   monitorSampleRate: number | null;
+  boostIndexDisabledReason: BoostIndexDisabledReason | null;
   lastError: SessionLastError | null;
 }
 
@@ -152,6 +157,7 @@ export interface SessionSnapshotPayload {
   chunk_sec: number;
   pitch_estimator: PitchEstimator;
   extra_frame_sec: number;
+  boost_mode: boolean;
   compute_device_id: number;
   input_mode: InputMode;
   audio_input_device_index: number;

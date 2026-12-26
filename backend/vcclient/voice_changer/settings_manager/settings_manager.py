@@ -254,7 +254,11 @@ def persist_auto_selected_compute_device(device: DeviceConfig, default_chunk_sec
         settings.compute_device_key = device_key
         settings.default_chunk_sec = default_chunk_sec
         _atomic_write_text(_config_path(), settings.model_dump_json(indent=4))
-        _sync_configuration_manager(settings.compute_device_id, settings.compute_device_key, settings.default_chunk_sec)
+        _sync_configuration_manager(
+            settings.compute_device_id,
+            settings.compute_device_key,
+            settings.default_chunk_sec,
+        )
 
 
 def persist_measured_default_chunk_sec(device: DeviceConfig, default_chunk_sec: float) -> None:
@@ -266,7 +270,11 @@ def persist_measured_default_chunk_sec(device: DeviceConfig, default_chunk_sec: 
         settings.compute_device_key = device_key
         settings.default_chunk_sec = default_chunk_sec
         _atomic_write_text(_config_path(), settings.model_dump_json(indent=4))
-        _sync_configuration_manager(settings.compute_device_id, settings.compute_device_key, settings.default_chunk_sec)
+        _sync_configuration_manager(
+            settings.compute_device_id,
+            settings.compute_device_key,
+            settings.default_chunk_sec,
+        )
 
 
 def clear_model_id_if_matches(model_id: str) -> None:

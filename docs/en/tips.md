@@ -1,0 +1,120 @@
+# Tips: Quality, Low Latency, and Noise Reduction
+
+This guide covers practical adjustments for natural-sounding voice conversion, responsive latency, and clean microphone input.
+
+## Natural Voice Tuning
+
+### Match Pitch and Input Pitch Shift
+
+- Start with **Pitch Adjustment** (`-24` to `24`, step `1`) to bring your speaking pitch into the model's comfortable range. A common starting point is `+12` when converting a lower voice to a higher voice, `-12` for the reverse, and `0` for similar ranges.
+- Open **Model Advanced Settings** (click **Advanced Settings** next to the selected model heading) to adjust **Input Pitch Shift** (`-12` to `12`, step `1`). This shifts your input voice before it enters conversion (and passthrough) and combines with the main **Pitch Adjustment**.
+- While conversion is running, changes to **Input Pitch Shift** preview live and revert if you click **Cancel** instead of **Save**.
+
+<img width="560" alt="Model Advanced Settings dialog" src="https://github.com/user-attachments/assets/9b0884f5-2ec9-4b9d-b08d-5d3a4b62a5fc" />
+
+### Fine-Tune Formant Shift
+
+**Formant Shift** (`-3` to `3`, step `0.1`, default `0.0`) adjusts vocal resonance without changing note pitch. If a converted voice sounds too bright/thin or too hollow/dark even when **Pitch Adjustment** matches well, try small steps (`±0.2` to `±1.0`) until it sounds natural.
+
+### Keep Embedder Matched to the Model
+
+In **Model Advanced Settings**, **Embedder** defaults to **Auto** and can be overridden to **ContentVec** or **Japanese HuBERT (rinna)** while conversion is stopped. Usually no change is needed; mismatching the embedder against the one used to train the model can cause garbled speech, unstable pitch, or degraded timbre.
+
+### Choose Index Rate by Use Case
+
+**Index Rate** (`0%` to `100%`, default `0%`, available when the model includes an index file) blends voice features retrieved from the model's index:
+
+- **Voice chat / low latency**: Keep it at `0%` for lower processing overhead and faster chunk conversion.
+- **Singing or closer vocal likeness**: Gradually raise it (for example, `20%`–`60%`) while listening for artifacts or extra delay.
+
+## Low Latency & Stability
+
+Expand **Inference Settings** to tune the compute device and buffer sizes while conversion is stopped.
+
+<img width="680" alt="Inference Settings panel" src="https://github.com/user-attachments/assets/2e51f439-b5da-4ad2-99af-0eaabb351063" />
+
+### Watch Conversion Time vs. Chunk Frames
+
+In the left-hand monitor panel, compare **Conversion time** against **Chunk frames (seconds)** (also shown as the horizontal reference line on the buffer chart):
+
+- For steady audio without dropouts, **Conversion time** should stay comfortably below **Chunk frames (seconds)** during continuous speech.
+- If **Conversion time** stays close to or exceeds **Chunk frames (seconds)**, the output buffer runs dry and audio crackles or cuts out. Increase **Chunk frames (seconds)**, switch to a faster **Preferred Device**, or try **FCPE** as the pitch estimator.
+
+### Pause Briefly to Clear Built-Up Delay
+
+If a brief GPU load spike or hiccup causes noticeable voice delay (visible as a rising **Output Buffer** in the left-hand monitor panel), stop speaking for a moment until **Output Buffer** flushes back down to `0.000 s`. Once input falls silent, Forge stops queuing new silent chunks so the backlog drains and latency recovers without restarting conversion. Keeping **Noise Gate** enabled helps silence register cleanly between phrases.
+
+### Balance Chunk Frames and Extra Frames
+
+- **Chunk frames (seconds)** (slider `0.05`–`1` s; auto-adjusted during initial device selection): Controls how much audio is processed per step. Smaller values reduce latency but require faster inference.
+- **Extra frames (seconds)** (slider `0.01`–`2` s; default `0.5` s): Gives the model extra past context for pitch and timbre continuity. Higher values can improve stability and quality at the cost of extra compute per chunk; lower values reduce compute load.
+- **Boost Mode** (per-model toggle next to the selected model heading, default OFF): Uses fused inference graphs to lower **Conversion time** without disabling live **Pitch Adjustment** or **Input Pitch Shift**. Set **Formant Shift** before clicking **Start** because it is locked during conversion in Boost Mode, and turn Boost Mode off when you want to use **Index Rate** retrieval. On macOS (`[MLX]`), Boost Mode on pitch-enabled models requires selecting **FCPE** as the pitch estimator.
+
+### RMVPE vs. FCPE Pitch Estimator
+
+In the selected model's controls (changeable while stopped):
+
+- **RMVPE** (default): General-purpose pitch estimator often preferred for robustness against background sound and expressive pitch contours.
+- **FCPE**: Lighter alternative that can lower **Conversion time** on slower GPUs or CPUs while remaining responsive for speech.
+
+### Let Accelerator Caches Warm Up
+
+The first time you run a model on `[TensorRT-RTX]`, `[OpenVINO]`, or `[MLX]`, startup takes longer while the runtime prepares optimized graphs for the selected device and chunk size. Those results are cached locally, so later launches with the same settings warm up faster.
+
+Use **Auto-select** in **Inference Settings** after changing hardware or drivers to test available devices and pick a recommended chunk size.
+
+### Prevent NVIDIA GPU and VRAM Downclocking
+
+Real-time voice conversion runs in short periodic bursts (a few milliseconds of GPU work every `50`–`100 ms`), leaving the GPU idle between chunks. On fast NVIDIA GPUs, low average utilization can cause the driver to enter power-saving states (such as `P5` or `P8`), lowering both the GPU core clock and the **VRAM clock** and increasing **Conversion time**. Per-application 3D power settings in NVIDIA Control Panel often do not prevent downclocking for compute-only backend processes, and locking only the GPU core clock (`nvidia-smi -lgc`) still allows VRAM clocks to drop between chunks.
+
+To inspect current clocks and lock both core and VRAM clocks during low-latency sessions, open an **Administrator** terminal on Windows (or prefix commands with `sudo` on Linux):
+
+1. Check the active performance state, current clocks, and supported clock values (plus runtime memory-clock lock support via `nvidia-smi -lmci`):
+
+   ```powershell
+   nvidia-smi --query-gpu=name,pstate,clocks.current.graphics,clocks.max.graphics,clocks.current.memory,clocks.max.memory --format=csv
+   nvidia-smi --query-supported-clocks=graphics,memory --format=csv
+   nvidia-smi -lmci
+   ```
+
+2. Lock both GPU core clocks (`-lgc <min>,<max>`) and VRAM clocks (`-lmc <min>,<max>`) using supported values for your GPU (add `-i <gpu_index>` on multi-GPU systems; example values below are from an RTX 4090):
+
+   ```powershell
+   nvidia-smi -lgc 2520,3105
+   nvidia-smi -lmc 10501,10501
+   ```
+
+3. Reset both clocks back to default power management when finished (locks also reset on OS reboot, and keeping them active raises idle GPU power draw):
+
+   ```powershell
+   nvidia-smi -rmc
+   nvidia-smi -rgc
+   ```
+
+## Clean, Noise-Free Input
+
+Expand **Noise Suppression** to clean up microphone audio before conversion.
+
+<img width="680" alt="Noise Suppression panel" src="https://github.com/user-attachments/assets/e1d64e6c-6f73-4b5b-9035-30fad66f3401" />
+
+### Combine RNNoise and Noise Gate
+
+- **Noise Suppression (RNNoise)** (default ON): Suppresses steady background noise such as fans, keyboard clicks, or room hum.
+- **Noise Gate** (default ON, **Noise gate threshold** `-60 dB`, range `-100` to `0 dB`): Mutes quiet input below the threshold so faint breath or ambient noise does not trigger unwanted conversion artifacts. Raise the threshold (closer to `-40 dB`) if room noise still slips through; lower it (closer to `-70 dB`) if quiet speech starts clipping off.
+
+### Use High-pass and Low-pass Filters Selectively
+
+- **High-pass Filter** (default OFF, **High-pass cutoff** `20`–`200 Hz`, default `100 Hz`): Cuts low-frequency desk thumps, AC rumble, and mic pops.
+- **Low-pass Filter** (default OFF, **Low-pass cutoff** `3500`–`15000 Hz`, default `12000 Hz`): Trims high-frequency hiss or sibilance when needed.
+
+Start with both filters off and enable them only if you hear specific low rumble or high hiss.
+
+### Avoid Double Noise Suppression
+
+If you route Forge into Discord, OBS, or another voice chat app, turn off duplicate noise suppression, echo cancellation, or automatic gain control in the downstream app when Forge's **Noise Suppression** is already active. Stacking two suppressors often dulls speech or drops word endings.
+
+Similarly, in **Client Mode**, check the **Client Mode Only** toggles (**Enable Echo Cancellation** and **Enable Noise Suppression**) so browser processing does not conflict with RNNoise.
+
+### Keep Input Levels Out of Clipping
+
+Check the **Input Volume** meter on the left panel while speaking normally and loudly. Adjust **Input Volume** under **Volume Control** (default `2`) or your OS microphone level so loud speech stays below `0 dBFS` instead of flattening against the top of the meter.

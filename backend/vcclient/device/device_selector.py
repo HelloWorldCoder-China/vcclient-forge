@@ -56,7 +56,7 @@ def _initial_device_candidates(devices: list[DeviceConfig]) -> list[DeviceConfig
             return (0, 0, -device.device_index)
         if device.provider == "cuda" and device.device_type == "GPU":
             return (1, 0, -device.device_index)
-        if device.provider == "coreml" and device.metadata.get("compute_units") == "ALL":
+        if device.provider == "mlx" and device.device_type == "GPU":
             return (2, 0, -device.device_index)
         if device.provider in gpu_rank and device.device_type == "GPU":
             index = -device.device_index
@@ -78,14 +78,12 @@ def _verify_device_sessions(pipeline: RVCPipeline, device: DeviceConfig) -> None
         "cpu": "CPUExecutionProvider",
         "cuda": "CUDAExecutionProvider",
         "tensorrt_rtx": "NvTensorRTRTXExecutionProvider",
-        "coreml": "CoreMLExecutionProvider",
+        "mlx": "MLXExecutionProvider",
         "openvino": "OpenVINOExecutionProvider",
         "directml": "DmlExecutionProvider",
         "webgpu": "WebGpuExecutionProvider",
     }[device.provider]
-    sessions = [
-        getattr(component, "onnx_session") for component in (pipeline.pitch_estimator, pipeline.embedder, pipeline.rvc)
-    ]
+    sessions = pipeline.get_onnx_sessions()
     for session in sessions:
         providers = session.get_providers()
         if expected_provider not in providers:
@@ -137,7 +135,7 @@ def _probe_first_working_device(conf: VoiceChangerConfiguration, slot: RVCSlotIn
         print(f"Testing inference device: {device.name}", flush=True)
         pipeline: RVCPipeline | None = None
         try:
-            pipeline = RVCPipeline(probe_slot)
+            pipeline = RVCPipeline(probe_slot, boost_mode=False)
             _verify_device_sessions(pipeline, device)
             pipeline.warmup()
             _verify_device_sessions(pipeline, device)
@@ -203,7 +201,7 @@ def measure_recommended_chunk_sec_for_device(
     )
     pipeline: RVCPipeline | None = None
     try:
-        pipeline = RVCPipeline(probe_slot, device=target_device)
+        pipeline = RVCPipeline(probe_slot, device=target_device, boost_mode=False)
         _verify_device_sessions(pipeline, target_device)
         pipeline.warmup()
         _verify_device_sessions(pipeline, target_device)
