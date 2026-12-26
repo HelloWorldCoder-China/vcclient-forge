@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-DOWNLOAD_STATE = Literal["processing", "validating", "done", "error"]
+DOWNLOAD_STATE = Literal["processing", "validating", "done", "error", "notice"]
 
 
 class ModuleDownloadStatus(BaseModel):

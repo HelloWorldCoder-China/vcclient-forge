@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from turtle import st
 
 from vcclient.logger import logger
 from vcclient.voice_changer.data_types.module_manager_data_types import ModuleDownloadStatus
@@ -30,7 +31,14 @@ def _download_progress(label_for_id: Callable[[str], str]) -> Callable[[list[Mod
             progress = min(1.0, max(0.0, item.progress))
             filled = int(progress * 20)
             bar = "=" * filled + (">" if filled < 20 else "")
-            state = {"done": " [OK]", "error": " [ERROR]", "validating": " [VERIFY]"}.get(item.status, "")
+            state = {"done": " [OK]", "error": " [ERROR]", "validating": " [VERIFY]", "notice": " [NOTICE]"}.get(
+                item.status, ""
+            )
+            if item.error_message is not None:
+                if item.status == "notice":
+                    state = state + " " + item.error_message
+                elif item.status == "error":
+                    state = state + " " + item.error_message
             label = label_for_id(item.id)[:24]
             lines.append(f"\r\x1b[2K{label:<24} [{bar:<20}] {int(progress * 100):>3}%{state}")
 

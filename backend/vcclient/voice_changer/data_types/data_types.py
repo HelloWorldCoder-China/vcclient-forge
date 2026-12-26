@@ -117,9 +117,25 @@ class GPUInfo(BaseModel):
 class ModuleInfo(BaseModel):
     id: str
     display_name: str
-    urls: list[str] = Field(min_length=1)
     save_to: Path
     hash: str
+
+
+# Mirror source class
+# Config:
+# "RemoteIndex": Remote index to check for source updates. Content(JSON): {}
+class DownloadSource:
+    def __init__(self, Name: str, url: dict[str, str], config: dict[str, str] = {}):
+        self.Name = Name
+        self.url = url
+        self.RemoteIndex = {"None": "None"}  # This will be filled with the remote index json if available.
+        self.config = config
+
+    Name: str
+    url: dict[str, str]
+    RemoteIndex: dict[str, str]
+    AllowedUpdate: bool
+    config: dict[str, str]
 
 
 class ModuleStatus(BaseModel):
