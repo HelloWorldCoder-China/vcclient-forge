@@ -137,8 +137,12 @@ def test_registered_modules_have_huggingface_and_modelscope_mirrors() -> None:
         assert module_id in module_manager_mod.DownloadSourceINFO["Default"].url
         assert module_manager_mod.DownloadSourceINFO["Default"].url[module_id].startswith("https://huggingface.co/")
         assert module_id in module_manager_mod.DownloadSourceINFO["CN"].url
-        assert module_manager_mod.DownloadSourceINFO["CN"].url[module_id].startswith(
-            "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/"
+        assert (
+            module_manager_mod.DownloadSourceINFO["CN"]
+            .url[module_id]
+            .startswith(
+                "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/"
+            )
         )
         assert module_manager_mod.DownloadSourceINFO["CN"].url[module_id].endswith(f"/{module_id}?view=false")
 
