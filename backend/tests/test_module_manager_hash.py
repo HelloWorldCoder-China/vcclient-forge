@@ -12,7 +12,7 @@ from threading import Lock, Thread
 import pytest
 
 from vcclient.exception import ERROR_CODE_MODULE_NOT_FOUND, VCClientError
-from vcclient.voice_changer.data_types.data_types import ModuleInfo
+from vcclient.voice_changer.data_types.data_types import DownloadSource, ModuleInfo
 from vcclient.voice_changer.data_types.module_manager_data_types import ModuleDownloadStatus
 from vcclient.voice_changer.module_manager import (
     REGISTERED_MODULES,
@@ -117,17 +117,30 @@ def _start_mirror_server(
         thread.join(timeout=5)
 
 
+def _set_download_sources(
+    monkeypatch: pytest.MonkeyPatch,
+    module_id: str,
+    urls: list[str],
+) -> None:
+    sources: dict[str, DownloadSource] = {}
+    for index, url in enumerate(urls):
+        source_id = "Default" if index == 0 else f"Mirror{index}"
+        sources[source_id] = DownloadSource(Name=source_id, url={module_id: url})
+    monkeypatch.setattr(module_manager_mod, "DownloadSourceINFO", sources)
+    monkeypatch.setattr(module_manager_mod, "UseDownloadSource", "Default")
+
+
 def test_registered_modules_have_huggingface_and_modelscope_mirrors() -> None:
     by_id = {module.id: module for module in REGISTERED_MODULES}
     for module_id in RVC_REQUIRED_MODULES:
         assert module_id in by_id
-        module = by_id[module_id]
-        assert len(module.urls) == 2
-        assert module.urls[0].startswith("https://huggingface.co/")
-        assert module.urls[1].startswith(
+        assert module_id in module_manager_mod.DownloadSourceINFO["Default"].url
+        assert module_manager_mod.DownloadSourceINFO["Default"].url[module_id].startswith("https://huggingface.co/")
+        assert module_id in module_manager_mod.DownloadSourceINFO["CN"].url
+        assert module_manager_mod.DownloadSourceINFO["CN"].url[module_id].startswith(
             "https://www.modelscope.cn/models/HelloWorldCoder/VCC-Forged-RVC-Models/resolve/master/Runtime/"
         )
-        assert module.urls[1].endswith(f"/{module.id}")
+        assert module_manager_mod.DownloadSourceINFO["CN"].url[module_id].endswith(f"/{module_id}?view=false")
 
 
 @pytest.mark.parametrize(
@@ -173,10 +186,10 @@ def test_download_verifies_real_sha256_hash_and_manages_file_lifecycle(
         test_module = ModuleInfo(
             id="test_module.onnx",
             display_name="Test Module",
-            urls=[f"{mirror.base_url}/chunks"],
             save_to=save_path,
             hash=expected_hash,
         )
+        _set_download_sources(monkeypatch, test_module.id, [f"{mirror.base_url}/chunks"])
         monkeypatch.setattr(module_manager_mod, "REGISTERED_MODULES", [test_module])
         monkeypatch.setattr(module_manager_mod, "_status_initialized", False)
 
@@ -223,7 +236,6 @@ def test_reload_modules_checks_presence_without_rehashing(
     test_module = ModuleInfo(
         id="present_module.onnx",
         display_name="Present Module",
-        urls=["https://example.invalid/present_module.onnx"],
         save_to=save_path,
         hash=hashlib.sha256(b"different_hash_unused_on_reload").hexdigest(),
     )
@@ -281,10 +293,10 @@ def test_download_falls_back_sequentially_across_mirrors(
         test_module = ModuleInfo(
             id="mirror_module.onnx",
             display_name="Mirror Module",
-            urls=[f"{mirror.base_url}{path}" for path in paths],
             save_to=save_path,
             hash=hashlib.sha256(expected_payload).hexdigest(),
         )
+        _set_download_sources(monkeypatch, test_module.id, [f"{mirror.base_url}{path}" for path in paths])
         monkeypatch.setattr(module_manager_mod, "REGISTERED_MODULES", [test_module])
         monkeypatch.setattr(module_manager_mod, "_status_initialized", False)
 
@@ -320,9 +332,13 @@ def test_download_falls_back_after_tcp_connection_refused(
         test_module = ModuleInfo(
             id="refused_fallback_module.onnx",
             display_name="Refused Fallback Module",
-            urls=[f"http://127.0.0.1:{closed_port}/unreachable", f"{mirror.base_url}/ok"],
             save_to=save_path,
             hash=hashlib.sha256(expected_payload).hexdigest(),
+        )
+        _set_download_sources(
+            monkeypatch,
+            test_module.id,
+            [f"http://127.0.0.1:{closed_port}/unreachable", f"{mirror.base_url}/ok"],
         )
         monkeypatch.setattr(module_manager_mod, "REGISTERED_MODULES", [test_module])
         monkeypatch.setattr(module_manager_mod, "_status_initialized", False)
@@ -360,10 +376,10 @@ def test_download_rvc_modules_cleans_up_stale_part_files(
         test_module = ModuleInfo(
             id="target_module.onnx",
             display_name="Target Module",
-            urls=[f"{mirror.base_url}/ok"],
             save_to=save_path,
             hash=hashlib.sha256(expected_payload).hexdigest(),
         )
+        _set_download_sources(monkeypatch, test_module.id, [f"{mirror.base_url}/ok"])
         monkeypatch.setattr(module_manager_mod, "ModuleDir", tmp_path)
         monkeypatch.setattr(module_manager_mod, "REGISTERED_MODULES", [test_module])
         monkeypatch.setattr(module_manager_mod, "RVC_REQUIRED_MODULES", [test_module.id])
@@ -389,7 +405,6 @@ def test_get_module_filepath_returns_registered_path_and_rejects_unknown_id(
     module = ModuleInfo(
         id="registered.onnx",
         display_name="Registered",
-        urls=["https://example.invalid/registered.onnx"],
         save_to=save_path,
         hash=hashlib.sha256(b"").hexdigest(),
     )

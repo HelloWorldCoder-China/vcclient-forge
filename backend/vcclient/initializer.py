@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from turtle import st
 
 from vcclient.logger import logger
 from vcclient.voice_changer.data_types.module_manager_data_types import ModuleDownloadStatus

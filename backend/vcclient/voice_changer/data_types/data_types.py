@@ -125,11 +125,11 @@ class ModuleInfo(BaseModel):
 # Config:
 # "RemoteIndex": Remote index to check for source updates. Content(JSON): {}
 class DownloadSource:
-    def __init__(self, Name: str, url: dict[str, str], config: dict[str, str] = {}):
+    def __init__(self, Name: str, url: dict[str, str], config: dict[str, str] | None = None):
         self.Name = Name
         self.url = url
         self.RemoteIndex = {"None": "None"}  # This will be filled with the remote index json if available.
-        self.config = config
+        self.config = config if config is not None else {}
 
     Name: str
     url: dict[str, str]
